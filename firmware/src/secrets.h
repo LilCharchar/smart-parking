@@ -1,11 +1,11 @@
 #pragma once
 
 #define WIFI_SSID  "FILTORCO"
-#define WIFI_PASS  "tu_clave"
+#define WIFI_PASS  "eldeallado16"
 
-#define MQTT_HOST  "192.168.1.50"   // IP o nombre del portátil con Mosquitto
+#define MQTT_HOST  "192.168.1.26"   // IP o nombre del portátil con Mosquitto
 #define MQTT_USER  "nodo-p1"
-#define MQTT_PASS  "clave_de_nodo_p1"
+#define MQTT_PASS  "oyNf9dRpCp321HG6eLYiUvZn"
 
 // ca.crt del broker, en formato PEM
 static const char CA_CERT[] = R"EOF(

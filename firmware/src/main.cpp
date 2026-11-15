@@ -1,45 +1,116 @@
 #include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <MQTT.h>          // 256dpi/MQTT
+#include <ArduinoJson.h>   // v7
+#include <time.h>
+#include <sys/time.h>
+#include "secrets.h"
 
+// ================= Modo de conexión =================
+#define USAR_TLS 1   // 1 = 8883 con TLS | 0 = 1883 sin cifrar (solo demo del "antes")
+#if USAR_TLS
+  #define MQTT_PORT 8883
+#else
+  #define MQTT_PORT 1883
+#endif
+
+// ================= Identidad y tópicos (contrato v1.0) =================
+const char* NODO_ID   = "nodo-p1";
+const char* PUESTO_ID = "p1";
+
+#define TOPIC_EVENTO    "pq/v1/puesto/p1/evento"
+#define TOPIC_SALUD     "pq/v1/nodo/nodo-p1/salud"
+#define TOPIC_PRESENCIA "pq/v1/nodo/nodo-p1/presencia"
+#define TOPIC_CMD_LED   "pq/v1/puesto/p1/cmd/led"
+
+const char* WILL_PAYLOAD =
+  "{\"v\":1,\"nodo_id\":\"nodo-p1\",\"tipo_nodo\":\"puesto\",\"online\":false}";
+
+// ================= Pines =================
 #define TRIG 5
 #define ECHO 18
 #define R 25
 #define G 26
 #define B 27
 
+// ================= Sensado =================
 const bool ANODO_COMUN = true;
-const float UMBRAL_OCUPADO = 15.0;  // cm: menos de esto = hay vehículo
-const float UMBRAL_LIBRE   = 20.0;  // cm: más de esto = se fue (histéresis)
-const int   CONFIRMACIONES = 3;     // lecturas seguidas para aceptar un cambio
+const float UMBRAL_OCUPADO = 15.0;
+const float UMBRAL_LIBRE   = 20.0;
+const int   CONFIRMACIONES = 3;
 const int   CONFIRMACIONES_FALLA = 4;
 const unsigned long INTERVALO_MUESTREO = 40;
 const int TOTAL_MUESTRAS = 5;
 
-// --- Límites de anomalía (escala demo: 1 s = 1 min real) ---
-const unsigned long DUR_CORTA_MS = 3000;    // ocupado menos de 3 s = suceso raro
-const unsigned long DUR_LARGA_MS = 45000;   // ocupado más de 45 s = posible abuso
-const unsigned long VENTANA_MS   = 15000;   // ventana para contar sucesos raros
-const int SUCESOS_PARA_ANOMALIA  = 4;       // sucesos raros necesarios para alertar
-const unsigned long ALERTA_MS    = 5000;    // cuánto parpadea tras la anomalía
-const unsigned long PARPADEO_MS  = 300;
+// ================= Red y LED =================
+const unsigned long REINTENTO_WIFI_MS     = 10000;
+const unsigned long REINTENTO_MQTT_MS     = 10000;
+const unsigned long INTERVALO_SALUD_MS    = 30000;
+const unsigned long PARPADEO_ANOMALIA_MS  = 300;    // amarillo
+const unsigned long PARPADEO_OFFLINE_MS   = 1000;   // sin conexión (lento)
+const unsigned long ANOMALIA_LIBRE_MAX_MS = 10000;  // tope si el puesto está libre y no llega "normal"
 
 enum Estado { LIBRE, OCUPADO, FALLA };
 Estado estado = LIBRE;
 Estado candidato = LIBRE;
 int cuenta = 0;
-unsigned long inicioEstado = 0;
 unsigned long ultimaMuestra = 0;
 float muestras[TOTAL_MUESTRAS];
 int cantidadMuestras = 0;
 int intentosMuestras = 0;
+bool eventoInicialEncolado = false;
 
-// --- Estado de anomalías ---
-bool anomaliaLargaActiva = false;
-unsigned long alertaHasta = 0;
-unsigned long tSucesos[SUCESOS_PARA_ANOMALIA];
-int nSucesos = 0;
+// LED
+bool modoAnomalia = false;
+unsigned long anomaliaDesde = 0;
 unsigned long ultimoParpadeo = 0;
 bool parpadeoEncendido = false;
 
+// Red
+#if USAR_TLS
+  WiFiClientSecure net;
+#else
+  WiFiClient net;
+#endif
+MQTTClient mqtt(512);
+unsigned long ultimoIntentoWifi = 0;
+unsigned long ultimoIntentoMqtt = 0;
+unsigned long ultimaSalud = 0;
+bool ntpIniciado = false;
+
+// Buffer de eventos pendientes (sobrevive a caídas de red, no a reinicios)
+struct EventoPend {
+  uint32_t seq;
+  unsigned long ms;   // millis() al confirmar el cambio
+  bool sync;          // ¿había hora NTP en ese momento?
+  Estado estado;
+  float dist;
+};
+const int BUF_MAX = 60;
+EventoPend buf[BUF_MAX];
+int bufIni = 0, bufLen = 0;
+uint32_t perdidos = 0;
+uint32_t seqEvento = 0;
+
+// ================= Hora =================
+bool relojSync() { return time(nullptr) > 1700000000; }
+
+uint64_t epochMs() {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  return (uint64_t)tv.tv_sec * 1000ULL + tv.tv_usec / 1000;
+}
+
+// Convierte el millis() de un evento a epoch ms (si no hay hora, devuelve el millis)
+uint64_t tsDesdeMs(unsigned long msEvento) {
+  if (relojSync()) return epochMs() - (uint64_t)(millis() - msEvento);
+  return msEvento;
+}
+
+uint64_t tsAhora() { return relojSync() ? epochMs() : (uint64_t)millis(); }
+
+// ================= LED =================
 void color(bool r, bool g, bool b) {
   digitalWrite(R, ANODO_COMUN ? !r : r);
   digitalWrite(G, ANODO_COMUN ? !g : g);
@@ -52,79 +123,208 @@ void mostrar(Estado e) {
   else                   color(0, 0, 1);  // azul (falla)
 }
 
-// LED: azul fijo si falla; amarillo parpadeando si hay anomalía; si no, color normal
+// Prioridad: azul fijo > amarillo parpadeando > parpadeo lento sin red > color normal
 void actualizarLED() {
   unsigned long ahora = millis();
-  bool hayAnomalia = anomaliaLargaActiva || (ahora < alertaHasta);
 
-  if (estado == FALLA) {
-    mostrar(FALLA);
-  } else if (hayAnomalia) {
-    if (ahora - ultimoParpadeo >= PARPADEO_MS) {
+  if (modoAnomalia && estado == LIBRE && ahora - anomaliaDesde > ANOMALIA_LIBRE_MAX_MS) {
+    modoAnomalia = false;
+  }
+
+  if (estado == FALLA) { mostrar(FALLA); return; }
+
+  if (modoAnomalia) {
+    if (ahora - ultimoParpadeo >= PARPADEO_ANOMALIA_MS) {
       ultimoParpadeo = ahora;
       parpadeoEncendido = !parpadeoEncendido;
-      if (parpadeoEncendido) color(1, 1, 0);  // amarillo
-      else                   color(0, 0, 0);  // apagado
+      if (parpadeoEncendido) color(1, 1, 0);
+      else                   color(0, 0, 0);
     }
-  } else {
-    mostrar(estado);
+    return;
   }
+
+  if (!mqtt.connected()) {
+    if (ahora - ultimoParpadeo >= PARPADEO_OFFLINE_MS) {
+      ultimoParpadeo = ahora;
+      parpadeoEncendido = !parpadeoEncendido;
+      if (parpadeoEncendido) mostrar(estado);
+      else                   color(0, 0, 0);
+    }
+    return;
+  }
+
+  mostrar(estado);
 }
 
-void dispararAlerta(const char* motivo) {
-  alertaHasta = millis() + ALERTA_MS;
-  Serial.print(">>> ANOMALIA: ");
-  Serial.println(motivo);
-}
-
-// Cuenta un suceso raro; al llegar a 4 dentro de la ventana, dispara la anomalía
-void registrarSucesoRaro(unsigned long ahora) {
-  // descartar sucesos que ya salieron de la ventana
-  int k = 0;
-  for (int i = 0; i < nSucesos; i++) {
-    if (ahora - tSucesos[i] <= VENTANA_MS) tSucesos[k++] = tSucesos[i];
-  }
-  nSucesos = k;
-
-  tSucesos[nSucesos++] = ahora;
-  Serial.print("Suceso raro ");
-  Serial.print(nSucesos);
-  Serial.print("/");
-  Serial.println(SUCESOS_PARA_ANOMALIA);
-
-  if (nSucesos >= SUCESOS_PARA_ANOMALIA) {
-    dispararAlerta("4 sucesos raros en la ventana");
-    nSucesos = 0;   // reinicia el conteo
-  }
-}
-
-// Una lectura en cm; devuelve -1 si no hay eco
+// ================= Sensor =================
 float leerUna() {
   digitalWrite(TRIG, LOW);  delayMicroseconds(2);
   digitalWrite(TRIG, HIGH); delayMicroseconds(10);
   digitalWrite(TRIG, LOW);
-  long dur = pulseIn(ECHO, HIGH, 30000);
+  unsigned long dur = pulseIn(ECHO, HIGH, 30000);
   if (dur == 0) return -1;
   return dur * 0.0343 / 2.0;
 }
 
-// Mediana de las lecturas válidas; devuelve -1 si el sensor no responde.
 float medianaMuestras() {
   int n = cantidadMuestras;
   if (n < 3) return -1;
-
   for (int i = 0; i < n - 1; i++) {
     for (int j = i + 1; j < n; j++) {
       if (muestras[j] < muestras[i]) {
-        float temporal = muestras[i];
-        muestras[i] = muestras[j];
-        muestras[j] = temporal;
+        float t = muestras[i]; muestras[i] = muestras[j]; muestras[j] = t;
       }
     }
   }
   return muestras[n / 2];
 }
 
+const char* nombreEstado(Estado e) {
+  return e == LIBRE ? "libre" : e == OCUPADO ? "ocupado" : "falla";
+}
+
+// ================= Buffer y publicación =================
+void encolar(Estado e, float dist) {
+  if (bufLen == BUF_MAX) {          // buffer lleno: se descarta el más viejo
+    bufIni = (bufIni + 1) % BUF_MAX;
+    bufLen--;
+    perdidos++;
+  }
+  EventoPend ev;
+  ev.seq = ++seqEvento;
+  ev.ms = millis();
+  ev.sync = relojSync();
+  ev.estado = e;
+  ev.dist = dist;
+  buf[(bufIni + bufLen) % BUF_MAX] = ev;
+  bufLen++;
+}
+
+bool publicarEvento(const EventoPend& e) {
+  char p[256];
+  unsigned long long ts = tsDesdeMs(e.ms);
+  int n = snprintf(p, sizeof(p),
+    "{\"v\":1,\"nodo_id\":\"%s\",\"puesto_id\":\"%s\",\"seq\":%lu,\"ts\":%llu,"
+    "\"reloj_sync\":%s,\"estado\":\"%s\"",
+    NODO_ID, PUESTO_ID, (unsigned long)e.seq, ts,
+    e.sync ? "true" : "false", nombreEstado(e.estado));
+  if (n < 0 || static_cast<size_t>(n) >= sizeof(p)) return false;
+
+  if (e.estado != FALLA && e.dist > 0) {
+    int extra = snprintf(
+      p + n, sizeof(p) - static_cast<size_t>(n), ",\"distancia_cm\":%.1f", e.dist);
+    if (extra < 0 || static_cast<size_t>(n) + static_cast<size_t>(extra) >= sizeof(p)) {
+      return false;
+    }
+    n += extra;
+  }
+  int cierre = snprintf(p + n, sizeof(p) - static_cast<size_t>(n), "}");
+  if (cierre < 0 || static_cast<size_t>(n) + static_cast<size_t>(cierre) >= sizeof(p)) {
+    return false;
+  }
+  return mqtt.publish(TOPIC_EVENTO, p, true, 1);   // retain, QoS 1
+}
+
+// Envía un evento pendiente por vuelta de loop, en orden
+void vaciarBuffer() {
+  if (bufLen == 0 || !mqtt.connected()) return;
+  if (publicarEvento(buf[bufIni])) {
+    bufIni = (bufIni + 1) % BUF_MAX;
+    bufLen--;
+  }
+}
+
+void publicarSalud() {
+  if (!mqtt.connected()) return;
+  if (millis() - ultimaSalud < INTERVALO_SALUD_MS) return;
+  ultimaSalud = millis();
+  char p[256];
+  snprintf(p, sizeof(p),
+    "{\"v\":1,\"nodo_id\":\"%s\",\"tipo_nodo\":\"puesto\",\"ts\":%llu,"
+    "\"rssi_dbm\":%d,\"heap_libre_bytes\":%u,\"buffer_len\":%d,\"perdidos\":%lu}",
+    NODO_ID, (unsigned long long)tsAhora(), WiFi.RSSI(),
+    (unsigned)ESP.getFreeHeap(), bufLen, (unsigned long)perdidos);
+  mqtt.publish(TOPIC_SALUD, p, false, 0);          // sin retain, QoS 0
+}
+
+void publicarPresenciaOnline() {
+  char p[200];
+  snprintf(p, sizeof(p),
+    "{\"v\":1,\"nodo_id\":\"%s\",\"tipo_nodo\":\"puesto\",\"online\":true,\"ts\":%llu}",
+    NODO_ID, (unsigned long long)tsAhora());
+  mqtt.publish(TOPIC_PRESENCIA, p, true, 1);       // retain, QoS 1
+}
+
+// ================= Comandos del detector =================
+void alRecibir(String &, String &payload) {
+  JsonDocument doc;
+  if (deserializeJson(doc, payload)) {
+    Serial.println("cmd/led descartado: JSON inválido");
+    return;
+  }
+  if ((doc["v"] | 0) != 1 || !doc["modo"].is<const char*>() ||
+      !doc["motivo"].is<const char*>() || doc["ts"].isNull()) {
+    Serial.println("cmd/led descartado: campos faltantes o v distinto de 1");
+    return;
+  }
+  const char* modo = doc["modo"].as<const char*>();
+  if (strcmp(modo, "anomalia") == 0) {
+    modoAnomalia = true;
+    anomaliaDesde = millis();
+    Serial.println("cmd/led -> ANOMALIA (amarillo parpadeando)");
+  } else if (strcmp(modo, "normal") == 0) {
+    modoAnomalia = false;
+    Serial.println("cmd/led -> NORMAL");
+  } else {
+    Serial.println("cmd/led descartado: modo desconocido");
+  }
+}
+
+// ================= Red =================
+void conectarMqtt() {
+  Serial.print("Conectando a MQTT... ");
+  if (mqtt.connect(NODO_ID, MQTT_USER, MQTT_PASS)) {
+    Serial.println("OK");
+    mqtt.subscribe(TOPIC_CMD_LED, 1);
+    publicarPresenciaOnline();
+  } else {
+    Serial.print("falló, error=");
+    Serial.print(mqtt.lastError());
+    Serial.print(" rc=");
+    Serial.println(mqtt.returnCode());
+  }
+}
+
+void gestionarRed() {
+  unsigned long ahora = millis();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    if (ahora - ultimoIntentoWifi > REINTENTO_WIFI_MS) {
+      ultimoIntentoWifi = ahora;
+      Serial.println("Reintentando WiFi...");
+      WiFi.disconnect();
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    }
+    return;
+  }
+
+  if (!ntpIniciado) {
+    configTime(0, 0, "pool.ntp.org", "time.google.com");   // epoch es UTC
+    ntpIniciado = true;
+  }
+
+  if (!mqtt.connected()) {
+#if USAR_TLS
+    if (!relojSync()) return;   // sin hora, el certificado no se puede validar
+#endif
+    if (ahora - ultimoIntentoMqtt > REINTENTO_MQTT_MS) {
+      ultimoIntentoMqtt = ahora;
+      conectarMqtt();
+    }
+  }
+}
+
+// ================= Máquina de estados =================
 void actualizarEstado(float d) {
   Estado nuevo;
   if (d < 0) nuevo = FALLA;
@@ -140,58 +340,51 @@ void actualizarEstado(float d) {
     cuenta = 1;
   }
 
-  int confirmacionesNecesarias =
-      (nuevo == FALLA) ? CONFIRMACIONES_FALLA : CONFIRMACIONES;
+  int necesarias = (nuevo == FALLA) ? CONFIRMACIONES_FALLA : CONFIRMACIONES;
 
-  if (cuenta >= confirmacionesNecesarias) {
-    unsigned long ahora = millis();
-    unsigned long durMs = ahora - inicioEstado;
-    Estado anterior = estado;
-
+  if (cuenta >= necesarias) {
     Serial.print("Cambio -> ");
-    Serial.print(nuevo == LIBRE ? "LIBRE" : nuevo == OCUPADO ? "OCUPADO" : "FALLA");
-    Serial.print(" | duración del estado anterior: ");
-    Serial.print(durMs / 1000.0, 1);
-    Serial.println(" s");
+    Serial.println(nombreEstado(nuevo));
 
     estado = nuevo;
-    inicioEstado = ahora;
     cuenta = 0;
-    anomaliaLargaActiva = false;  // al cambiar de estado se termina la alerta larga
-
-    // Suceso raro: estuvo ocupado muy poco tiempo y se fue
-    if (anterior == OCUPADO && nuevo == LIBRE && durMs < DUR_CORTA_MS) {
-      Serial.print("Ocupación de ");
-      Serial.print(durMs / 1000.0, 1);
-      Serial.println(" s (muy corta)");
-      registrarSucesoRaro(ahora);
-    }
-
-    mostrar(estado);
+    if (nuevo == LIBRE) modoAnomalia = false;  // el ESP32 vuelve a normal solo al quedar libre
+    encolar(nuevo, d);                         // se publica cuando haya red
   }
 
   Serial.print("dist: "); Serial.println(d);
 }
 
+// ================= Arduino =================
 void setup() {
   Serial.begin(115200);
   pinMode(TRIG, OUTPUT); pinMode(ECHO, INPUT);
   pinMode(R, OUTPUT); pinMode(G, OUTPUT); pinMode(B, OUTPUT);
   mostrar(LIBRE);
-  inicioEstado = millis();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+#if USAR_TLS
+  net.setCACert(CA_CERT);
+  net.setHandshakeTimeout(5);
+#endif
+  net.setTimeout(3);   // segundos: limita cuánto se bloquea un intento de conexión
+
+  mqtt.begin(MQTT_HOST, MQTT_PORT, net);
+  mqtt.onMessage(alRecibir);
+  mqtt.setOptions(30, true, 3000);   // keepalive s, clean session, timeout ms
+  mqtt.setWill(TOPIC_PRESENCIA, WILL_PAYLOAD, true, 1);
 }
 
 void loop() {
+  mqtt.loop();
+  gestionarRed();
+  vaciarBuffer();
+  publicarSalud();
+  actualizarLED();   // antes del return para que el parpadeo no se congele
+
   unsigned long ahora = millis();
-
-  // Anomalía larga: sigue ocupado pasado el límite
-  if (estado == OCUPADO && !anomaliaLargaActiva && (ahora - inicioEstado) > DUR_LARGA_MS) {
-    anomaliaLargaActiva = true;
-    Serial.println(">>> ANOMALIA: ocupación MUY LARGA");
-  }
-
-  actualizarLED();  // va antes del return para que el parpadeo no se congele
-
   if (ahora - ultimaMuestra < INTERVALO_MUESTREO) return;
   ultimaMuestra = ahora;
   intentosMuestras++;
@@ -204,6 +397,10 @@ void loop() {
   if (intentosMuestras == TOTAL_MUESTRAS) {
     float mediana = medianaMuestras();
     actualizarEstado(mediana);
+    if (!eventoInicialEncolado) {      // estado inicial para que el detector no arranque a ciegas
+      encolar(estado, mediana);
+      eventoInicialEncolado = true;
+    }
     cantidadMuestras = 0;
     intentosMuestras = 0;
   }
