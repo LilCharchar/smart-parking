@@ -1,0 +1,10 @@
+# Secretos: nunca a Git (STRIDE: Information disclosure)
+secrets/*
+!secrets/.gitkeep
+.env
+
+# Datos y registros generados por el broker
+data/*
+!data/.gitkeep
+log/*
+!log/.gitkeep

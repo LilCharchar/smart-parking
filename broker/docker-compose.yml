@@ -1,0 +1,89 @@
+# =============================================================================
+# Broker MQTT · Parqueadero inteligente
+# Uso diario:   docker compose up -d
+# Herramientas: docker compose --profile herramientas run --rm <servicio>
+# Demo "antes": docker compose --profile demo-inseguro up mosquitto-inseguro
+# =============================================================================
+
+name: parqueadero
+
+x-mosquitto-image: &mosquitto-image eclipse-mosquitto:2.1.2-alpine
+
+services:
+
+  # --- Broker seguro (TLS + usuarios + ACL) -----------------------------------
+  mosquitto:
+    image: *mosquitto-image
+    container_name: pq-mosquitto
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/scripts/iniciar-broker.sh"]
+    ports:
+      - "8883:8883"
+    volumes:
+      - ./config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./config/acl:/mosquitto/config/acl:ro
+      - ./scripts/iniciar-broker.sh:/scripts/iniciar-broker.sh:ro
+      # Solo los secretos que el broker necesita (no ca.key ni credenciales.txt)
+      - ./secrets/passwd:/mosquitto/secrets/passwd:ro
+      - ./secrets/ca.crt:/mosquitto/secrets/ca.crt:ro
+      - ./secrets/server.crt:/mosquitto/secrets/server.crt:ro
+      - ./secrets/server.key:/mosquitto/secrets/server.key:ro
+      - ./secrets/monitor.txt:/mosquitto/secrets/monitor.txt:ro
+      - ./data:/mosquitto/data
+      - ./log:/mosquitto/log
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h localhost -p 8883 --cafile /mosquitto/run/ca.crt -u monitor -P \"$$(cat /mosquitto/secrets/monitor.txt)\" -i healthcheck -t '$$SYS/broker/uptime' -C 1 -W 5 >/dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks: [pq]
+
+  # --- Broker inseguro: SOLO para la demostración del "antes" -----------------
+  mosquitto-inseguro:
+    image: *mosquitto-image
+    container_name: pq-mosquitto-inseguro
+    profiles: ["demo-inseguro"]
+    command: ["mosquitto", "-c", "/mosquitto/config/mosquitto.conf"]
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./config/mosquitto.inseguro.conf:/mosquitto/config/mosquitto.conf:ro
+    networks: [pq]
+
+  # --- Herramientas (se ejecutan una vez y terminan) ---------------------------
+  certificados:
+    image: alpine:3.22
+    profiles: ["herramientas"]
+    entrypoint: ["/bin/sh", "/scripts/generar-certificados.sh"]
+    environment:
+      BROKER_IP: ${BROKER_IP:?Define BROKER_IP en el archivo .env}
+      BROKER_HOST: ${BROKER_HOST:-pq-broker}
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./secrets:/secrets
+
+  usuarios:
+    image: *mosquitto-image
+    profiles: ["herramientas"]
+    entrypoint: ["/bin/sh", "/scripts/crear-usuarios.sh"]
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./secrets:/secrets
+
+  pruebas:
+    image: *mosquitto-image
+    profiles: ["herramientas"]
+    entrypoint: ["/bin/sh", "/scripts/pruebas.sh"]
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./secrets/ca.crt:/secrets/ca.crt:ro
+      - ./secrets/credenciales.txt:/secrets/credenciales.txt:ro
+    networks: [pq]
+
+networks:
+  pq:
+    name: pq-red

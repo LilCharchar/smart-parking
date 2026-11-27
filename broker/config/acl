@@ -1,0 +1,35 @@
+# =============================================================================
+# ACL · Parqueadero inteligente · contrato pq/v1
+# Regla: todo lo que no aparece aquí está negado.
+# "write" = publicar, "read" = suscribirse, "readwrite" = ambos.
+# Al agregar el puesto p2: copiar el bloque de nodo-p1 cambiando p1 por p2.
+# =============================================================================
+
+# --- Nodo del puesto 1 (ESP32 #1) ---------------------------------------------
+user nodo-p1
+topic write pq/v1/puesto/p1/evento
+topic write pq/v1/nodo/nodo-p1/salud
+topic write pq/v1/nodo/nodo-p1/presencia
+topic read  pq/v1/puesto/p1/cmd/led
+
+# --- Nodo ambiental (ESP32 #2) ------------------------------------------------
+user nodo-a1
+topic write pq/v1/ambiente/a1/telemetria
+topic write pq/v1/nodo/nodo-a1/salud
+topic write pq/v1/nodo/nodo-a1/presencia
+
+# --- Detector de anomalías (Python) -------------------------------------------
+user detector
+topic read  pq/v1/puesto/+/evento
+topic read  pq/v1/ambiente/+/telemetria
+topic read  pq/v1/nodo/#
+topic write pq/v1/puesto/+/alerta
+topic write pq/v1/puesto/+/cmd/led
+
+# --- Telegraf (ingesta a InfluxDB): solo lectura -------------------------------
+user telegraf
+topic read  pq/v1/#
+
+# --- Monitor: solo para el healthcheck de Docker ------------------------------
+user monitor
+topic read  $SYS/broker/uptime

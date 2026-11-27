@@ -1,0 +1,7 @@
+# Los scripts y la configuración se ejecutan dentro de contenedores Linux.
+# Si Git en Windows los convierte a CRLF, fallan con errores raros.
+*.sh   text eol=lf
+*.conf text eol=lf
+config/acl text eol=lf
+*.yml  text eol=lf
+.env*  text eol=lf

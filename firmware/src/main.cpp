@@ -8,7 +8,8 @@
 #include "secrets.h"
 
 // ================= Modo de conexión =================
-#define USAR_TLS 1   // 1 = 8883 con TLS | 0 = 1883 sin cifrar (solo demo del "antes")
+#define USAR_TLS 1          // 1 = 8883 con TLS | 0 = 1883 sin cifrar (solo demo del "antes")
+#define TLS_VALIDAR_CERT 1  // 0 = setInsecure (solo para probar) | 1 = valida con CA_CERT (demo real)
 #if USAR_TLS
   #define MQTT_PORT 8883
 #else
@@ -44,8 +45,8 @@ const unsigned long INTERVALO_MUESTREO = 40;
 const int TOTAL_MUESTRAS = 5;
 
 // ================= Red y LED =================
-const unsigned long REINTENTO_WIFI_MS     = 10000;
-const unsigned long REINTENTO_MQTT_MS     = 10000;
+const unsigned long WIFI_TIMEOUT_MS       = 30000;  // solo reintenta si lleva 30 s sin conectar
+const unsigned long REINTENTO_MQTT_MS     = 5000;
 const unsigned long INTERVALO_SALUD_MS    = 30000;
 const unsigned long PARPADEO_ANOMALIA_MS  = 300;    // amarillo
 const unsigned long PARPADEO_OFFLINE_MS   = 1000;   // sin conexión (lento)
@@ -74,10 +75,13 @@ bool parpadeoEncendido = false;
   WiFiClient net;
 #endif
 MQTTClient mqtt(512);
-unsigned long ultimoIntentoWifi = 0;
+unsigned long inicioWifi = 0;
 unsigned long ultimoIntentoMqtt = 0;
 unsigned long ultimaSalud = 0;
 bool ntpIniciado = false;
+bool ntpLogueado = false;
+bool wifiAnterior = false;
+bool mqttConectadoAnterior = false;
 
 // Buffer de eventos pendientes (sobrevive a caídas de red, no a reinicios)
 struct EventoPend {
@@ -222,7 +226,14 @@ bool publicarEvento(const EventoPend& e) {
   if (cierre < 0 || static_cast<size_t>(n) + static_cast<size_t>(cierre) >= sizeof(p)) {
     return false;
   }
-  return mqtt.publish(TOPIC_EVENTO, p, true, 1);   // retain, QoS 1
+  bool publicado = mqtt.publish(TOPIC_EVENTO, p, true, 1);   // retain, QoS 1
+  if (!publicado) {
+    Serial.print("Error publicando evento MQTT: error=");
+    Serial.print(mqtt.lastError());
+    Serial.print(" rc=");
+    Serial.println(mqtt.returnCode());
+  }
+  return publicado;
 }
 
 // Envía un evento pendiente por vuelta de loop, en orden
@@ -281,27 +292,75 @@ void alRecibir(String &, String &payload) {
 }
 
 // ================= Red =================
+// Comprueba DNS y TCP antes de intentar MQTT/TLS. Devuelve true si hay camino al broker.
+bool probarCaminoAlBroker() {
+  IPAddress ip;
+  if (!WiFi.hostByName(MQTT_HOST, ip)) {
+    Serial.print("DIAGNOSTICO: DNS FALLO para '");
+    Serial.print(MQTT_HOST);
+    Serial.println("'. Si es un nombre (.local, etc.), usa la IP del portatil en MQTT_HOST.");
+    return false;
+  }
+#if USAR_TLS
+  // No abrir un TCP plano contra el puerto TLS: generaría errores en el broker.
+  // El handshake TLS y la validación del certificado se hacen en mqtt.connect().
+  Serial.print("DIAGNOSTICO: ");
+  Serial.print(MQTT_HOST); Serial.print(" -> "); Serial.print(ip);
+  Serial.println(" (DNS OK; TLS se valida al conectar)");
+  return true;
+#else
+  WiFiClient prueba;
+  bool tcp = prueba.connect(ip, MQTT_PORT, 3000);
+  prueba.stop();
+  Serial.print("DIAGNOSTICO: ");
+  Serial.print(MQTT_HOST); Serial.print(" -> "); Serial.print(ip);
+  Serial.print(":"); Serial.print(MQTT_PORT);
+  Serial.println(tcp ? " TCP OK" : " TCP FALLO (firewall, puerto no publicado, IP incorrecta o red con aislamiento)");
+  return tcp;
+#endif
+}
+
 void conectarMqtt() {
   Serial.print("Conectando a MQTT... ");
+  unsigned long t0 = millis();
   if (mqtt.connect(NODO_ID, MQTT_USER, MQTT_PASS)) {
-    Serial.println("OK");
+    Serial.print("OK (");
+    Serial.print(millis() - t0);
+    Serial.println(" ms)");
     mqtt.subscribe(TOPIC_CMD_LED, 1);
     publicarPresenciaOnline();
   } else {
     Serial.print("falló, error=");
     Serial.print(mqtt.lastError());
     Serial.print(" rc=");
-    Serial.println(mqtt.returnCode());
+    Serial.print(mqtt.returnCode());
+    Serial.print(" (");
+    Serial.print(millis() - t0);
+    Serial.println(" ms)");
   }
 }
 
 void gestionarRed() {
   unsigned long ahora = millis();
+  bool wifiOk = (WiFi.status() == WL_CONNECTED);
 
-  if (WiFi.status() != WL_CONNECTED) {
-    if (ahora - ultimoIntentoWifi > REINTENTO_WIFI_MS) {
-      ultimoIntentoWifi = ahora;
-      Serial.println("Reintentando WiFi...");
+  if (wifiOk && !wifiAnterior) {
+    Serial.print("WiFi OK a los "); Serial.print(ahora - inicioWifi);
+    Serial.print(" ms | IP "); Serial.print(WiFi.localIP());
+    Serial.print(" | RSSI "); Serial.print(WiFi.RSSI());
+    Serial.print(" dBm | canal "); Serial.println(WiFi.channel());
+  }
+  if (!wifiOk && wifiAnterior) {
+    Serial.println("WiFi caido");
+    inicioWifi = ahora;
+  }
+  wifiAnterior = wifiOk;
+
+  if (!wifiOk) {
+    // Solo se reinicia el intento si lleva demasiado tiempo sin conectar
+    if (ahora - inicioWifi > WIFI_TIMEOUT_MS) {
+      inicioWifi = ahora;
+      Serial.println("WiFi sin conectar tras 30 s, reintentando...");
       WiFi.disconnect();
       WiFi.begin(WIFI_SSID, WIFI_PASS);
     }
@@ -309,8 +368,13 @@ void gestionarRed() {
   }
 
   if (!ntpIniciado) {
-    configTime(0, 0, "pool.ntp.org", "time.google.com");   // epoch es UTC
+    configTime(0, 0, "co.pool.ntp.org", "pool.ntp.org", "time.google.com");   // epoch es UTC
     ntpIniciado = true;
+  }
+  if (relojSync() && !ntpLogueado) {
+    ntpLogueado = true;
+    Serial.print("NTP sincronizado a los "); Serial.print(ahora);
+    Serial.println(" ms desde el arranque");
   }
 
   if (!mqtt.connected()) {
@@ -319,7 +383,9 @@ void gestionarRed() {
 #endif
     if (ahora - ultimoIntentoMqtt > REINTENTO_MQTT_MS) {
       ultimoIntentoMqtt = ahora;
-      conectarMqtt();
+      if (probarCaminoAlBroker()) {
+        conectarMqtt();
+      }
     }
   }
 }
@@ -362,11 +428,19 @@ void setup() {
   pinMode(R, OUTPUT); pinMode(G, OUTPUT); pinMode(B, OUTPUT);
   mostrar(LIBRE);
 
+  WiFi.persistent(false);        // no escribe credenciales en flash en cada begin
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);          // sin ahorro de energía: conecta y responde más rápido
+  WiFi.setAutoReconnect(true);   // la librería reconecta sola si se cae
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  inicioWifi = millis();
 
 #if USAR_TLS
-  net.setCACert(CA_CERT);
+  #if TLS_VALIDAR_CERT
+    net.setCACert(CA_CERT);
+  #else
+    net.setInsecure();           // temporal: no valida el certificado del broker
+  #endif
   net.setHandshakeTimeout(5);
 #endif
   net.setTimeout(3);   // segundos: limita cuánto se bloquea un intento de conexión
@@ -379,6 +453,15 @@ void setup() {
 
 void loop() {
   mqtt.loop();
+  bool mqttConectado = mqtt.connected();
+  if (mqttConectadoAnterior && !mqttConectado) {
+    Serial.print("MQTT desconectado: error=");
+    Serial.print(mqtt.lastError());
+    Serial.print(" rc=");
+    Serial.println(mqtt.returnCode());
+  }
+  mqttConectadoAnterior = mqttConectado;
+
   gestionarRed();
   vaciarBuffer();
   publicarSalud();
