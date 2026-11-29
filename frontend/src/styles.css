@@ -60,6 +60,15 @@ button, select { cursor: pointer; }
 .cabecera { display: flex; align-items: flex-start; justify-content: space-between; gap: 13px; border-bottom: 1px solid var(--borde); padding-bottom: 25px; margin-bottom: 27px; }
 h1 { font-size: clamp(30px, 4vw, 44px); letter-spacing: -.06em; line-height: 1.08; font-weight: 730; margin: 0 0 9px; }
 .cabecera p, .historial-cabecera p { color: var(--tenue); font-size: 13px; margin: 0; line-height: 1.55; }
+.indicadores { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.clima {
+  display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; margin-top: 3px;
+  font-size: 12px; padding: 6px 11px; border-radius: 999px; color: var(--tenue);
+  border: 1px solid var(--borde); background: var(--superficie);
+}
+.clima-registro { display: inline-flex; align-items: center; gap: 6px; color: #e6cd9e; }
+.clima-registro.lluvia { color: #b5d6ff; }
+.clima.lloviendo { color: #b5d6ff; background: #202d3a; border-color: #3d546b; }
 .conexion {
   display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; margin-top: 3px;
   font-size: 12px; padding: 6px 11px; border-radius: 999px; color: #d8c7a1;

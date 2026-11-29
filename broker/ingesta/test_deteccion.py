@@ -53,7 +53,7 @@ def test_sesiones_cortas_se_guardan_y_la_rafaga_es_la_unica_alerta(tmp_path):
 
 def test_lluvia_y_sesion_incompleta_por_desconexion(tmp_path):
     cola = preparar(tmp_path)
-    cola.clima(True)
+    cola.clima(True, INICIO)
     enviar(cola, 1, "libre", 0)
     enviar(cola, 2, "ocupado", 1)
     cola.revisar(INICIO + 25 * SEGUNDO)
@@ -141,3 +141,17 @@ def test_demo_mantiene_umbral_fijo_aunque_haya_historial(tmp_path):
     assert cola.revisar(INICIO + 3 * SEGUNDO) == {}
     assert cola.revisar(INICIO + 20 * SEGUNDO) == {}
     assert cola.revisar(INICIO + 21 * SEGUNDO) == {"p1": ("ocupacion_prolongada", None)}
+
+
+
+def test_lluvia_reciente_y_retenido_anterior(tmp_path):
+    cola = preparar(tmp_path)
+    cola.clima(True, INICIO)
+    cola.clima(False, INICIO - SEGUNDO)
+    enviar(cola, 1, "libre", 0, puesto_id="p1", inicial=True)
+    enviar(cola, 2, "ocupado", 1, puesto_id="p1")
+    enviar(cola, 1, "libre", 46, puesto_id="p2", inicial=True)
+    enviar(cola, 2, "ocupado", 47, puesto_id="p2")
+    with cola.conexion() as db:
+        filas = db.execute("SELECT puesto, contexto, maximo FROM estado_puestos ORDER BY puesto")
+        assert [tuple(fila) for fila in filas] == [("p1", "lluvia", 35), ("p2", "seco", 20)]

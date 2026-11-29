@@ -139,7 +139,7 @@ Para publicar desde otro equipo se puede usar MQTTX (aplicación gratuita con in
 1. Pulsa `Ctrl+C`, ejecuta `docker compose --env-file .env.inseguro -f docker-compose.inseguro.yml down` y luego `docker compose up -d`.
 2. En Wireshark, filtro `tcp.port == 8883`: solo se ve "Application Data" cifrado.
 3. El mismo comando contra el puerto 1883 falla (puerto cerrado). Contra 8883 sin clave también falla.
-4. Con la clave de `nodo-p1`, publicar lluvia falsa no llega a nadie, porque la ACL lo bloquea.
+4. El usuario `nodo-p1` puede publicar la telemetría del YL-83 en `pq/v1/ambiente/a1/telemetria`. La ACL bloquea su publicación en otros tópicos ambientales, por ejemplo `pq/v1/ambiente/a2/telemetria`.
 5. `docker compose --profile herramientas run --rm pruebas` muestra las 16 verificaciones.
 6. `docker compose logs mosquitto` muestra cada intento rechazado con hora, IP y client ID.
 

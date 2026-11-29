@@ -1,14 +1,15 @@
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Activity, ArrowUpRight, CarFront, ChevronDown, Clock3, LayoutDashboard,
-  ParkingSquare, Radio, TriangleAlert, Waves,
+  Activity, ArrowUpRight, CarFront, ChevronDown, Clock3, CloudOff, CloudRain, LayoutDashboard,
+  ParkingSquare, Radio, Sun, TriangleAlert, Waves,
 } from 'lucide-react'
 import './styles.css'
 
 type PuestoId = 'p1' | 'p2'
 type Estado = 'libre' | 'ocupado' | 'falla' | 'desconocido'
 type Puesto = { puesto_id: PuestoId; estado: Estado; ultimo_evento: string | null }
+type Clima = { lluvia: boolean | null; ultimo_evento: string | null }
 type Sesion = {
   id: number; puesto_id: PuestoId; contexto: 'seco' | 'lluvia'
   inicio: string; fin: string; duracion_s: number; completa: boolean
@@ -55,6 +56,7 @@ async function leer<T>(url: string, signal: AbortSignal): Promise<T> {
 
 function usePuestos() {
   const [puestos, setPuestos] = useState<Puesto[]>([])
+  const [clima, setClima] = useState<Clima>({ lluvia: null, ultimo_evento: null })
   const [conexion, setConexion] = useState<'conectando' | 'vivo' | 'reconectando'>('conectando')
 
   useEffect(() => {
@@ -70,10 +72,11 @@ function usePuestos() {
 
       socket.onmessage = ({ data }) => {
         if (!activo) return
-        const mensaje = JSON.parse(data) as { tipo: string; puestos: Puesto[] }
+        const mensaje = JSON.parse(data) as { tipo: string; puestos: Puesto[]; clima?: Clima }
         if (mensaje.tipo === 'puestos' && Array.isArray(mensaje.puestos)) {
           respaldo?.abort()
           setPuestos(mensaje.puestos)
+          if (mensaje.clima) setClima(mensaje.clima)
           setConexion('vivo')
         }
       }
@@ -88,6 +91,11 @@ function usePuestos() {
         }).catch(() => {
           // Se conserva el último estado visible mientras se restablece la conexión.
         })
+        void leer<Clima>('/api/clima', intento.signal).then((datos) => {
+          if (activo && !intento.signal.aborted) setClima(datos)
+        }).catch(() => {
+          if (activo && !intento.signal.aborted) setClima({ lluvia: null, ultimo_evento: null })
+        })
         espera = window.setTimeout(conectar, 1_500)
       }
     }
@@ -101,7 +109,7 @@ function usePuestos() {
     }
   }, [])
 
-  return { puestos, conexion }
+  return { puestos, conexion, clima }
 }
 
 function useHistorial(tipo: Historial, puesto: Filtro) {
@@ -170,6 +178,16 @@ function TarjetaPuesto({ puesto }: { puesto: Puesto }) {
   )
 }
 
+function ClimaRegistro({ contexto }: { contexto: Sesion['contexto'] }) {
+  const Icono = contexto === 'lluvia' ? CloudRain : Sun
+  return (
+    <span className={`clima-registro ${contexto}`}>
+      <Icono size={14} aria-hidden />
+      {contexto === 'lluvia' ? 'Lluvia' : 'Seco'}
+    </span>
+  )
+}
+
 function HistorialPanel({ tipo, alCambiar, resumen }: {
   tipo: Historial; alCambiar: (tipo: Historial) => void; resumen: boolean
 }) {
@@ -212,18 +230,19 @@ function HistorialPanel({ tipo, alCambiar, resumen }: {
           <table>
             <caption className="sr-only">{sesiones ? 'Sesiones de ocupación' : 'Alertas registradas'}</caption>
             {sesiones ? <>
-              <thead><tr><th>Puesto</th><th>Entrada</th><th>Salida</th><th>Duración</th><th>Estado</th></tr></thead>
+              <thead><tr><th>Puesto</th><th>Entrada</th><th>Salida</th><th>Duración</th><th>Clima</th><th>Estado</th></tr></thead>
               <tbody>{(filas as Sesion[]).map((fila) => <tr key={fila.id}>
                 <td><span className={`identificador ${fila.puesto_id}`}>{fila.puesto_id.toUpperCase()}</span></td>
                 <td><time dateTime={fila.inicio}>{fechaHora.format(new Date(fila.inicio))}</time></td>
                 <td><time dateTime={fila.fin}>{fechaHora.format(new Date(fila.fin))}</time></td>
                 <td className="valor">{numero.format(fila.duracion_s)} s</td>
+                <td><ClimaRegistro contexto={fila.contexto} /></td>
                 <td><span className={`pildora sesion ${fila.completa ? 'completa' : 'interrumpida'}`}><i />
                   {fila.completa ? 'Completa' : 'Interrumpida'}
                 </span></td>
               </tr>)}</tbody>
             </> : <>
-              <thead><tr><th>Puesto</th><th>Hora</th><th>Motivo</th><th>Valor</th><th>Umbral</th></tr></thead>
+              <thead><tr><th>Puesto</th><th>Hora</th><th>Motivo</th><th>Clima</th><th>Valor</th><th>Umbral</th></tr></thead>
               <tbody>{(filas as Alerta[]).map((fila) => {
                 const rafaga = fila.motivo === 'rafaga'
                 const unidad = rafaga ? ' cambios' : ' s'
@@ -231,6 +250,7 @@ function HistorialPanel({ tipo, alCambiar, resumen }: {
                   <td><span className={`identificador ${fila.puesto_id}`}>{fila.puesto_id.toUpperCase()}</span></td>
                   <td><time dateTime={fila.fecha}>{fechaHora.format(new Date(fila.fecha))}</time></td>
                   <td><span className="motivo">{rafaga ? 'Ráfaga de cambios' : 'Ocupación prolongada'}</span></td>
+                  <td><ClimaRegistro contexto={fila.contexto} /></td>
                   <td className="valor">{numero.format(fila.valor)}{unidad}</td>
                   <td>{numero.format(fila.umbral)}{unidad}</td>
                 </tr>
@@ -245,7 +265,8 @@ function HistorialPanel({ tipo, alCambiar, resumen }: {
 function App() {
   const [vista, setVista] = useState<Vista>('general')
   const [historial, setHistorial] = useState<Historial>('sesiones')
-  const { puestos, conexion } = usePuestos()
+  const { puestos, conexion, clima } = usePuestos()
+  const ClimaIcono = clima.lluvia === null ? CloudOff : clima.lluvia ? CloudRain : Sun
   const general = vista === 'general'
   const graficos = vista === 'graficos'
   const libres = puestos.filter((puesto) => puesto.estado === 'libre').length
@@ -278,10 +299,17 @@ function App() {
                 : graficos ? 'Ocupación, duración de las sesiones y alertas por puesto.'
                   : 'Revisa las anomalías detectadas por el sistema.'}</p>
           </div>
-          <span className={`conexion ${conexion}`} role="status">
-            <Radio size={14} aria-hidden />
-            {conexion === 'vivo' ? 'En vivo' : conexion === 'conectando' ? 'Conectando…' : 'Reconectando…'}
-          </span>
+          <div className="indicadores">
+            <span className={`clima ${clima.lluvia === true ? 'lloviendo' : ''}`} role="status"
+              title={clima.ultimo_evento ? `Última lectura: ${hora.format(new Date(clima.ultimo_evento))}` : undefined}>
+              <ClimaIcono size={15} aria-hidden />
+              {clima.lluvia === null ? 'Lluvia · Sin señal' : clima.lluvia ? 'Lloviendo' : 'Seco'}
+            </span>
+            <span className={`conexion ${conexion}`} role="status">
+              <Radio size={14} aria-hidden />
+              {conexion === 'vivo' ? 'En vivo' : conexion === 'conectando' ? 'Conectando…' : 'Reconectando…'}
+            </span>
+          </div>
         </header>
 
         {general && <section className="ocupacion" aria-labelledby="titulo-puestos">

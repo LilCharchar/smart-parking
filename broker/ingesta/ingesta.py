@@ -43,6 +43,8 @@ class Evento(BaseModel):
 class Clima(BaseModel):
     model_config = ConfigDict(strict=True)
     lluvia: bool
+    ts: Annotated[int, Field(ge=0, le=2**63 - 1)] | None = None
+    reloj_sync: bool = False
 
 
 class Presencia(BaseModel):
@@ -122,9 +124,9 @@ class Cola:
                 self.detector.evento(db, evento, tiempo_evento)
         return True
 
-    def clima(self, lluvia: bool):
+    def clima(self, lluvia: bool, tiempo: int):
         with self.conexion() as db:
-            self.detector.contexto(db, lluvia)
+            self.detector.contexto(db, lluvia, tiempo)
 
     def offline(self, nodo: str, tiempo: int):
         with self.conexion() as db:
@@ -223,7 +225,11 @@ def main():
         try:
             tiempo = time.time_ns()
             if mensaje.topic == TOPIC_CLIMA:
-                cola.clima(Clima.model_validate_json(mensaje.payload).lluvia)
+                clima = Clima.model_validate_json(mensaje.payload)
+                if not mensaje.retain:
+                    cola.clima(clima.lluvia, tiempo)
+                elif clima.reloj_sync and clima.ts is not None and MIN_EPOCH_MS <= clima.ts <= tiempo // 1_000_000:
+                    cola.clima(clima.lluvia, clima.ts * 1_000_000)
             elif mensaje.topic.endswith("/presencia"):
                 presencia = Presencia.model_validate_json(mensaje.payload)
                 if mensaje.topic != f"pq/v1/nodo/{presencia.nodo_id}/presencia":

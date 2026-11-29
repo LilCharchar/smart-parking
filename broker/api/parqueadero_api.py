@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -45,6 +46,11 @@ def documentacion():
 class Puesto(BaseModel):
     puesto_id: PuestoId
     estado: Literal["libre", "ocupado", "falla", "desconocido"]
+    ultimo_evento: datetime | None = None
+
+
+class Clima(BaseModel):
+    lluvia: bool | None = None
     ultimo_evento: datetime | None = None
 
 
@@ -96,6 +102,24 @@ def puestos():
     ]
 
 
+@app.get("/api/clima", response_model=Clima)
+def clima():
+    filas = consulta_sql("SELECT contexto, observado_ns FROM clima WHERE id=1")
+    if not filas or filas[0]["observado_ns"] is None:
+        return Clima()
+    fila = filas[0]
+    observado = fila["observado_ns"]
+    vigente = 0 <= time.time_ns() - observado <= 45_000_000_000
+    return Clima(
+        lluvia=(fila["contexto"] == "lluvia") if vigente else None,
+        ultimo_evento=fecha_ns(observado),
+    )
+
+
+def estado_en_vivo():
+    return puestos(), clima()
+
+
 def origen_local(origen: str) -> bool:
     try:
         url = urlsplit(origen)
@@ -115,11 +139,12 @@ async def puestos_en_vivo(websocket: WebSocket):
     anterior = None
     try:
         while True:
-            actual = await run_in_threadpool(puestos)
+            actual = await run_in_threadpool(estado_en_vivo)
             if actual != anterior:
                 await websocket.send_json({
                     "tipo": "puestos",
-                    "puestos": [puesto.model_dump(mode="json") for puesto in actual],
+                    "puestos": [puesto.model_dump(mode="json") for puesto in actual[0]],
+                    "clima": actual[1].model_dump(mode="json"),
                 })
                 anterior = actual
 

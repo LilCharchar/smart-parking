@@ -14,6 +14,7 @@ topic write pq/v1/puesto/p2/evento
 topic read  pq/v1/puesto/p2/cmd/led
 topic write pq/v1/nodo/nodo-p1-p2/salud
 topic write pq/v1/nodo/nodo-p1-p2/presencia
+topic write pq/v1/ambiente/a1/telemetria
 
 # --- Nodo ambiental (ESP32 #2) ------------------------------------------------
 user nodo-a1

@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from ingesta import Evento
 
 SEGUNDO = 1_000_000_000
+VIGENCIA_CLIMA_NS = 45 * SEGUNDO
 AVISO_LED_NS = 9 * SEGUNDO
 
 
@@ -77,8 +78,15 @@ class Detector:
             );
         """)
 
-    def contexto(self, db, lluvia: bool):
-        db.execute("INSERT OR REPLACE INTO clima VALUES (1, ?)", ("lluvia" if lluvia else "seco",))
+        if not any(columna[1] == "observado_ns" for columna in db.execute("PRAGMA table_info(clima)")):
+            db.execute("ALTER TABLE clima ADD COLUMN observado_ns INTEGER")
+
+    def contexto(self, db, lluvia: bool, tiempo: int):
+        db.execute("""
+            INSERT INTO clima(id,contexto,observado_ns) VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET contexto=excluded.contexto, observado_ns=excluded.observado_ns
+            WHERE clima.observado_ns IS NULL OR clima.observado_ns <= excluded.observado_ns
+        """, ("lluvia" if lluvia else "seco", tiempo))
 
     def umbral_prolongada(self, db, puesto: str, contexto: str):
         maximo = self.reglas.lluvia if contexto == "lluvia" else self.reglas.seca
@@ -172,7 +180,10 @@ class Detector:
         """, (evento.nodo_id, puesto, boot, evento.seq)).fetchone():
             return
         continuo = mismo_arranque and not evento.inicial and evento.seq == previo["seq"] + 1
-        contexto_fila = db.execute("SELECT contexto FROM clima WHERE id=1").fetchone()
+        contexto_fila = db.execute(
+            "SELECT contexto FROM clima WHERE id=1 AND observado_ns BETWEEN ? AND ?",
+            (tiempo - VIGENCIA_CLIMA_NS, tiempo),
+        ).fetchone()
         contexto = contexto_fila[0] if contexto_fila else "seco"
         estado = evento.estado
         if not continuo or estado not in {"libre", "ocupado"}:

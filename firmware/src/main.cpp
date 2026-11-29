@@ -13,7 +13,7 @@
 
 // ===== Red / contrato MQTT v1 (un nodo fisico, dos puestos) =====
 #ifndef USAR_TLS
-  #define USAR_TLS 0
+  #define USAR_TLS 1
 #endif
 #define TLS_VALIDAR_CERT 1
 #if USAR_TLS
@@ -29,6 +29,7 @@
 #define NODO_ID "nodo-p1-p2"
 #define TOPIC_SALUD "pq/v1/nodo/" NODO_ID "/salud"
 #define TOPIC_PRESENCIA "pq/v1/nodo/" NODO_ID "/presencia"
+constexpr char TOPIC_LLUVIA[] = "pq/v1/ambiente/a1/telemetria";
 MQTTClient mqtt(768);
 char bootId[17];
 char willPayload[256];
@@ -46,6 +47,14 @@ constexpr unsigned long INTERVALO_SALUD_MS = 30000;
 constexpr unsigned long PARPADEO_ANOMALIA_MS = 300;
 constexpr unsigned long PARPADEO_OFFLINE_MS = 1000;
 constexpr unsigned long ANOMALIA_LIBRE_MAX_MS = 10000;
+constexpr uint8_t RAIN_AO = 34;
+constexpr uint8_t RAIN_DO = 35;
+#ifndef RAIN_ACTIVE_LEVEL
+  #define RAIN_ACTIVE_LEVEL LOW
+#endif
+constexpr unsigned long LLUVIA_MUESTREO_MS = 500;
+constexpr unsigned long LLUVIA_TELEMETRIA_MS = 15000;
+constexpr uint8_t LLUVIA_CONFIRMACIONES = 3;
 
 enum Estado { DESCONOCIDO, LIBRE, OCUPADO, FALLA };
 struct Puesto {
@@ -79,6 +88,10 @@ size_t siguientePuesto = 0;
 unsigned long ultimoDisparo = 0;
 unsigned long inicioWifi = 0, ultimoIntentoMqtt = 0, ultimaSalud = 0;
 bool ntpIniciado = false, ntpLogueado = false, wifiAnterior = false;
+bool lluvia = false, lluviaCandidata = false, lluviaValida = false, lluviaPendiente = true;
+uint8_t lluviaCoincidencias = 0;
+int lluviaAnalogica = 0;
+unsigned long ultimoMuestreoLluvia = 0, ultimaTelemetriaLluvia = 0;
 
 // Buffer compartido cronologico; 120 eventos totales, no persiste tras reinicio.
 struct EventoPend {
@@ -229,6 +242,45 @@ void publicarSalud() {
   serializeJson(doc, payload, sizeof(payload));
   mqtt.publish(TOPIC_SALUD, payload, false, 0);
 }
+void muestrearLluvia() {
+  const unsigned long ahora = millis();
+  if (ahora - ultimoMuestreoLluvia < LLUVIA_MUESTREO_MS) return;
+  ultimoMuestreoLluvia = ahora;
+  lluviaAnalogica = analogRead(RAIN_AO);
+  const bool lectura = digitalRead(RAIN_DO) == RAIN_ACTIVE_LEVEL;
+  if (lluviaCoincidencias == 0 || lectura != lluviaCandidata) {
+    lluviaCandidata = lectura;
+    lluviaCoincidencias = 1;
+  } else if (lluviaCoincidencias < LLUVIA_CONFIRMACIONES) {
+    ++lluviaCoincidencias;
+  }
+  if (lluviaCoincidencias == LLUVIA_CONFIRMACIONES && (!lluviaValida || lectura != lluvia)) {
+    lluviaValida = true;
+    lluvia = lectura;
+    lluviaPendiente = true;
+    Serial.printf("[lluvia] %s (AO=%d)\n", lluvia ? "detectada" : "seco", lluviaAnalogica);
+  }
+}
+
+void publicarLluvia() {
+  const unsigned long ahora = millis();
+  if (!lluviaValida || !mqtt.connected() ||
+      (!lluviaPendiente && ahora - ultimaTelemetriaLluvia < LLUVIA_TELEMETRIA_MS)) return;
+  JsonDocument doc;
+  doc["v"] = 1;
+  doc["nodo_id"] = NODO_ID;
+  doc["lluvia"] = lluvia;
+  doc["ao"] = lluviaAnalogica;
+  doc["ts"] = tsAhora();
+  doc["reloj_sync"] = relojSync();
+  char payload[192];
+  serializeJson(doc, payload, sizeof(payload));
+  if (mqtt.publish(TOPIC_LLUVIA, payload, true, 1)) {
+    ultimaTelemetriaLluvia = ahora;
+    lluviaPendiente = false;
+  }
+}
+
 bool publicarPresenciaOnline() {
   char payload[256];
   snprintf(payload, sizeof(payload),
@@ -351,6 +403,7 @@ void conectarMqtt() {
   }
   Serial.println("MQTT conectado; p1 y p2 suscritos");
   ultimaSalud = millis() - INTERVALO_SALUD_MS;
+  lluviaPendiente = true;
 }
 void gestionarRed() {
   unsigned long ahora = millis();
@@ -386,6 +439,8 @@ void gestionarRed() {
 
 void setup() {
   Serial.begin(115200);
+  pinMode(RAIN_AO, INPUT);
+  pinMode(RAIN_DO, INPUT);
   for (size_t i = 0; i < NUM_PUESTOS; ++i) {
     Puesto& p = puestos[i];
     pinMode(p.trig, OUTPUT); digitalWrite(p.trig, LOW);
@@ -420,9 +475,11 @@ void setup() {
 void loop() {
   mqtt.loop();
   muestrearPuestos();
+  muestrearLluvia();
   for (size_t i = 0; i < NUM_PUESTOS; ++i) actualizarLED(puestos[i]);
   gestionarRed();
   if (WiFi.status() == WL_CONNECTED) {
+    publicarLluvia();
     vaciarBuffer();
     publicarSalud();
   }

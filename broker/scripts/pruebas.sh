@@ -80,8 +80,8 @@ llega "nodo-p1 publica su evento y Telegraf lo recibe" si \
 llega "El usuario del ESP32 publica el evento de p2 y Telegraf lo recibe" si \
     telegraf 'pq/v1/puesto/p2/evento' nodo-p1 pq/v1/puesto/p2/evento '{"v":1,"prueba":"evento-p2-ok"}'
 
-llega "nodo-p1 NO puede publicar lluvia falsa en ambiente" no \
-    telegraf 'pq/v1/ambiente/+/telemetria' nodo-p1 pq/v1/ambiente/a1/telemetria '{"v":1,"lluvia":true,"prueba":"lluvia-falsa"}'
+llega "nodo-p1 NO puede publicar telemetría de otro sensor" no \
+    telegraf 'pq/v1/ambiente/+/telemetria' nodo-p1 pq/v1/ambiente/a2/telemetria '{"v":1,"lluvia":true,"prueba":"lluvia-falsa"}'
 
 llega "nodo-a1 NO puede mandar comandos al LED" no \
     nodo-p1 pq/v1/puesto/p1/cmd/led nodo-a1 pq/v1/puesto/p1/cmd/led '{"v":1,"modo":"anomalia","prueba":"cmd-falso"}'

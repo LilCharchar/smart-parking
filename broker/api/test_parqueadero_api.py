@@ -50,6 +50,7 @@ def test_websocket_envia_estado_inicial_y_un_cambio_de_sqlite(tmp_path, monkeypa
     db_path = tmp_path / "ingesta.sqlite3"
     with sqlite3.connect(db_path) as db:
         db.execute("CREATE TABLE estado_puestos(puesto TEXT, estado TEXT, tiempo INTEGER)")
+        db.execute("CREATE TABLE clima(id INTEGER, contexto TEXT, observado_ns INTEGER)")
         db.executemany("INSERT INTO estado_puestos VALUES (?, 'libre', 1)", [("p1",), ("p2",)])
     monkeypatch.setattr(api, "DB", db_path.as_uri() + "?mode=ro")
 
@@ -58,11 +59,14 @@ def test_websocket_envia_estado_inicial_y_un_cambio_de_sqlite(tmp_path, monkeypa
     ) as ws:
         inicial = ws.receive_json()
         assert inicial["tipo"] == "puestos"
+        assert inicial["clima"]["lluvia"] is None
         assert [puesto["estado"] for puesto in inicial["puestos"]] == ["libre", "libre"]
 
         with sqlite3.connect(db_path) as db:
             db.execute("UPDATE estado_puestos SET estado='ocupado', tiempo=2 WHERE puesto='p1'")
+            db.execute("INSERT INTO clima VALUES (1, 'lluvia', ?)", (api.time.time_ns(),))
         actualizado = ws.receive_json()
+        assert actualizado["clima"]["lluvia"] is True
         assert [puesto["estado"] for puesto in actualizado["puestos"]] == ["ocupado", "libre"]
 
 
