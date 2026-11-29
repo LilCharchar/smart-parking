@@ -210,4 +210,10 @@ sh scripts/cambiar-modo.sh seguro
 - **Cambiar de modo** detiene el anterior y arranca el nuevo. Cada modo conserva sus propios volúmenes de datos. El dashboard configurado en `GRAFANA_DASHBOARD_PATH` se copia al modo inseguro si allí todavía no existe y ambos usan la misma ruta.
 - **Demostrar** comprueba el broker activo. En seguro, verifica el rechazo anónimo y una lectura autenticada con CA en **8883**. En inseguro, publica y recibe un mensaje anónimo de prueba en **1883**, en un tópico separado de los eventos del parqueadero.
 
+Para apagar todo el parqueadero y conservar los datos de ambos modos:
+
+```sh
+sh scripts/apagar.sh
+```
+
 La prueba de consola funciona sin el ESP32. Si quieres comparar con el dispositivo físico, usa el perfil PlatformIO `esp32dev` para TLS y `esp32dev-inseguro` para la prueba anónima. Para este último, define `MQTT_BIND_IP` en `.env.inseguro` con la IP del equipo en la red de laboratorio aislada. Cambiar Docker Compose deja al ESP32 con el perfil que tiene cargado hasta que lo vuelvas a programar.
