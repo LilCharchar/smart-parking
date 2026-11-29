@@ -38,16 +38,40 @@ El firmware envía los cambios de ocupación con QoS 1. La ingesta guarda primer
 
 Las ocupaciones cortas aisladas se guardan como sesiones. El contexto se toma al iniciar cada ocupación. Si pasan 45 s sin telemetría, la vista en vivo muestra **Sin señal** y las nuevas sesiones usan el umbral en seco como respaldo. Para el ensayo estadístico se puede activar `DETECCION_MODO=iqr`; los parámetros y el criterio de respaldo están en [AGENTS.md](AGENTS.md#detección-de-anomalías).
 
-## Hardware
+## Tecnologías utilizadas
 
-Un ESP32 controla los dos sensores ultrasónicos, los LED RGB de ánodo común y el sensor de lluvia. El firmware usa estas conexiones:
+| Área | Tecnología | Función en el proyecto |
+| --- | --- | --- |
+| Firmware | C++, Arduino para ESP32 y PlatformIO | Lectura de sensores, control de LED y compilación de los dos perfiles MQTT. |
+| Comunicación | Wi‑Fi, MQTT y Eclipse Mosquitto | Transporte de eventos de ocupación, telemetría de lluvia y comandos para los LED. |
+| Seguridad MQTT | TLS con CA, usuario y contraseña, y ACL de Mosquitto | Validación del broker, autenticación y permisos por tópico en el modo seguro. |
+| Ingesta y detección | Python, Paho MQTT, Pydantic y NumPy | Suscripción, validación de mensajes, reglas de alerta y cálculo de IQR cuando se activa el modo estadístico. |
+| Base operativa | SQLite | Estado de los puestos, sesiones, último clima y cola persistente de eventos pendientes. |
+| Series temporales | InfluxDB OSS 2 | Historial de eventos, sesiones y alertas para consultas por intervalo. |
+| Backend web | FastAPI y Uvicorn | API REST de consulta y WebSocket para puestos y clima en vivo. |
+| Interfaz | React, TypeScript, Vite y Tailwind CSS | Panel de ocupación, historial de sesiones y alertas, y acceso a los gráficos. |
+| Visualización | Grafana OSS y Flux | Consultas y gráficos de InfluxDB en el dashboard integrado en React. |
+| Despliegue | Docker Compose, Nginx y scripts de shell | Arranque local, cambio de modo y acceso del navegador a FastAPI. |
+| Pruebas y demo | pytest y Wireshark | Pruebas del backend y comparación visual del tráfico MQTT plano y cifrado. |
+
+## Hardware utilizado
+
+| Cantidad | Componente | Función |
+| ---: | --- | --- |
+| 1 | ESP32 Dev Module | Lee los sensores de ambos puestos, controla los LED y se conecta al broker por Wi‑Fi. |
+| 2 | Sensores ultrasónicos HC‑SR04 | Miden la distancia para determinar si cada puesto está libre u ocupado. |
+| 2 | LED RGB de ánodo común | Señalizan el estado y las alertas, uno por puesto. |
+| 1 | Sensor de lluvia YL‑83 con placa de detección | Aporta el contexto seco o lluvia para las sesiones y las alertas de duración. |
+| 1 | Computador con Docker | Ejecuta los servicios y permite abrir el panel y capturar el tráfico de la demo. |
+
+### Conexiones del ESP32
 
 | Componente | GPIO |
 | --- | --- |
-| Sensor ultrasónico P1 | TRIG 5, ECHO 18 |
-| LED RGB P1 | R 25, G 26, B 27 |
-| Sensor ultrasónico P2 | TRIG 19, ECHO 23 |
-| LED RGB P2 | R 21, G 22, B 32 |
+| HC‑SR04 de P1 | TRIG 5, ECHO 18 |
+| LED RGB de P1 | R 25, G 26, B 27 |
+| HC‑SR04 de P2 | TRIG 19, ECHO 23 |
+| LED RGB de P2 | R 21, G 22, B 32 |
 | YL‑83 | AO 34, DO 35, GND común y alimentación de 3,3 V para conexión directa |
 
 En operación normal, el LED muestra verde para libre, rojo para ocupado y azul para falla. En el YL‑83, el firmware usa DO activo en bajo y confirma tres muestras. AO se publica como lectura cruda de diagnóstico. Para ensayarlo, humedece solo la placa de detección.
