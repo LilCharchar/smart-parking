@@ -2,7 +2,7 @@
 # Broker MQTT · Parqueadero inteligente
 # Uso diario:   docker compose up -d
 # Herramientas: docker compose --profile herramientas run --rm <servicio>
-# Demo "antes": docker compose --profile demo-inseguro up mosquitto-inseguro
+# Modo sin TLS: ver docker-compose.inseguro.yml
 # =============================================================================
 
 name: parqueadero
@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/scripts/iniciar-broker.sh"]
     ports:
-      - "8883:8883"
+      - "${MQTT_BIND_IP:-0.0.0.0}:8883:8883"
     volumes:
       - ./config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./config/acl:/mosquitto/config/acl:ro
@@ -39,25 +39,13 @@ services:
       start_period: 10s
     networks: [pq]
 
-  # --- Broker inseguro: SOLO para la demostración del "antes" -----------------
-  mosquitto-inseguro:
-    image: *mosquitto-image
-    container_name: pq-mosquitto-inseguro
-    profiles: ["demo-inseguro"]
-    command: ["mosquitto", "-c", "/mosquitto/config/mosquitto.conf"]
-    ports:
-      - "1883:1883"
-    volumes:
-      - ./config/mosquitto.inseguro.conf:/mosquitto/config/mosquitto.conf:ro
-    networks: [pq]
-
   # --- Herramientas (se ejecutan una vez y terminan) ---------------------------
   certificados:
     image: alpine:3.22
     profiles: ["herramientas"]
     entrypoint: ["/bin/sh", "/scripts/generar-certificados.sh"]
     environment:
-      BROKER_IP: ${BROKER_IP:?Define BROKER_IP en el archivo .env}
+      BROKER_IP: ${BROKER_IP:-}
       BROKER_HOST: ${BROKER_HOST:-pq-broker}
     volumes:
       - ./scripts:/scripts:ro

@@ -77,6 +77,9 @@ echo "2. Permisos por tópico (Tampering, Elevation of privilege)"
 llega "nodo-p1 publica su evento y Telegraf lo recibe" si \
     telegraf 'pq/v1/puesto/+/evento' nodo-p1 pq/v1/puesto/p1/evento '{"v":1,"prueba":"evento-ok"}'
 
+llega "El usuario del ESP32 publica el evento de p2 y Telegraf lo recibe" si \
+    telegraf 'pq/v1/puesto/p2/evento' nodo-p1 pq/v1/puesto/p2/evento '{"v":1,"prueba":"evento-p2-ok"}'
+
 llega "nodo-p1 NO puede publicar lluvia falsa en ambiente" no \
     telegraf 'pq/v1/ambiente/+/telemetria' nodo-p1 pq/v1/ambiente/a1/telemetria '{"v":1,"lluvia":true,"prueba":"lluvia-falsa"}'
 

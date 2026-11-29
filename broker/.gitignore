@@ -8,3 +8,8 @@ data/*
 !data/.gitkeep
 log/*
 !log/.gitkeep
+.env.seguro
+.env.inseguro
+
+__pycache__/
+.pytest_cache/

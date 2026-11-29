@@ -1,0 +1,38 @@
+services:
+  ingesta:
+    build: ./ingesta
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      influxdb:
+        condition: service_started
+    environment:
+      INFLUXDB_ORG: ${INFLUXDB_ORG:?Completa INFLUXDB_ORG}
+      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:?Completa INFLUXDB_BUCKET}
+      DETECCION_MODO: ${DETECCION_MODO:-fijo}
+      DETECCION_SECA: ${DETECCION_SECA:-20}
+      DETECCION_LLUVIA: ${DETECCION_LLUVIA:-35}
+      DETECCION_CAMBIOS: ${DETECCION_CAMBIOS:-6}
+      DETECCION_VENTANA: ${DETECCION_VENTANA:-15}
+      DETECCION_FACTOR: ${DETECCION_FACTOR:-1.5}
+      DETECCION_HISTORIAL: ${DETECCION_HISTORIAL:-100}
+      DETECCION_MINIMO: ${DETECCION_MINIMO:-20}
+    secrets:
+      - influx-token
+      - mqtt-password
+      - mqtt-ca
+    volumes:
+      - ingesta-data:/datos
+    networks: [pq, metricas]
+
+secrets:
+  influx-token:
+    file: ./secrets/ingesta-influx.token
+  mqtt-password:
+    file: ./secrets/detector-mqtt.password
+  mqtt-ca:
+    file: ./secrets/ca.crt
+
+volumes:
+  ingesta-data:

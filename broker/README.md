@@ -6,15 +6,17 @@ Mosquitto en Docker con TLS, usuario y contraseña por cliente, ACL por tópico,
 | --- | --- |
 | Imagen | `eclipse-mosquitto:2.1.2-alpine` (versión fijada, nunca `latest`) |
 | Puerto seguro | 8883 (MQTT sobre TLS 1.2 o superior) |
-| Puerto inseguro | 1883, solo con el perfil `demo-inseguro` |
+| Puerto inseguro | 1883, con `docker-compose.inseguro.yml` |
 | Usuarios | `nodo-p1`, `nodo-a1`, `detector`, `telegraf`, `monitor` |
-| Pruebas | 15 automáticas (`scripts/pruebas.sh`) |
+| Pruebas | 16 automáticas (`scripts/pruebas.sh`) |
+
+Para ejecutar los tres servicios de la fase 1, consulta la [guía de infraestructura local](../README.md).
 
 ## Estructura
 
 ```
 broker/
-├── docker-compose.yml          servicios: broker, demo insegura y herramientas
+├── docker-compose.yml          servicios: broker seguro y herramientas
 ├── .env.example                plantilla con la IP del portátil
 ├── config/
 │   ├── mosquitto.conf          configuración segura
@@ -46,13 +48,13 @@ Todo corre dentro de contenedores, así que no hace falta instalar OpenSSL ni Mo
 cp .env.example .env        # en PowerShell: Copy-Item .env.example .env
 ```
 
-**2. Generar certificados.** Crea la CA del proyecto y el certificado del broker con la IP del paso 1.
+**2. Generar certificados.** Si ya tienes la CA y un certificado válido para la IP configurada, reutilízalos. Para una instalación nueva, crea la CA y el certificado del broker con la IP del paso 1.
 
 ```
 docker compose --profile herramientas run --rm certificados
 ```
 
-**3. Crear usuarios.** Genera una clave aleatoria de 24 caracteres por usuario.
+**3. Crear usuarios.** Si ya existen los archivos de usuarios, reutilízalos. Para una instalación nueva, genera una clave aleatoria de 24 caracteres por usuario.
 
 ```
 docker compose --profile herramientas run --rm usuarios
@@ -73,7 +75,7 @@ docker compose ps           # debe decir "healthy" a los pocos segundos
 docker compose --profile herramientas run --rm pruebas
 ```
 
-Deben pasar las 15. Si alguna falla, no se conecta nada más hasta resolverla.
+Deben pasar las 16. Si alguna falla, no se conecta nada más hasta resolverla.
 
 ## Uso diario
 
@@ -91,7 +93,7 @@ Por canal privado, nunca en el grupo general ni en el repositorio.
 
 | Para | Archivo | Credencial | Client ID |
 | --- | --- | --- | --- |
-| Firmware nodo puesto | `secrets/ca.crt` | `nodo-p1` | `nodo-p1` |
+| Firmware de los dos puestos | `secrets/ca.crt` | `nodo-p1` | `nodo-p1-p2` |
 | Firmware nodo ambiente | `secrets/ca.crt` | `nodo-a1` | `nodo-a1` |
 | Detector | `secrets/ca.crt` | `detector` | `detector` |
 | Telegraf | `secrets/ca.crt` | `telegraf` | `telegraf` |
@@ -126,7 +128,7 @@ Para publicar desde otro equipo se puede usar MQTTX (aplicación gratuita con in
 **Antes**
 
 1. `docker compose down`
-2. `docker compose --profile demo-inseguro up mosquitto-inseguro`
+2. Configura `MQTT_BIND_IP` en `.env.inseguro` con la IP de la LAN de pruebas y ejecuta `docker compose --env-file .env.inseguro -f docker-compose.inseguro.yml up`.
 3. En Wireshark, filtro `tcp.port == 1883`.
 4. Desde otro equipo, sin usuario ni clave:
    `mosquitto_pub -h <IP> -p 1883 -t pq/v1/ambiente/a1/telemetria -m '{"v":1,"lluvia":true}'`
@@ -134,11 +136,11 @@ Para publicar desde otro equipo se puede usar MQTTX (aplicación gratuita con in
 
 **Después**
 
-1. `Ctrl+C`, luego `docker compose up -d`
+1. Pulsa `Ctrl+C`, ejecuta `docker compose --env-file .env.inseguro -f docker-compose.inseguro.yml down` y luego `docker compose up -d`.
 2. En Wireshark, filtro `tcp.port == 8883`: solo se ve "Application Data" cifrado.
 3. El mismo comando contra el puerto 1883 falla (puerto cerrado). Contra 8883 sin clave también falla.
 4. Con la clave de `nodo-p1`, publicar lluvia falsa no llega a nadie, porque la ACL lo bloquea.
-5. `docker compose --profile herramientas run --rm pruebas` muestra las 15 verificaciones.
+5. `docker compose --profile herramientas run --rm pruebas` muestra las 16 verificaciones.
 6. `docker compose logs mosquitto` muestra cada intento rechazado con hora, IP y client ID.
 
 Mosquitto no registra en el nivel normal las publicaciones bloqueadas por la ACL. Para mostrarlas en vivo, agrega temporalmente `log_type debug` a `mosquitto.conf` y reinicia. Aparecerán líneas `Denied PUBLISH`. Quítalo después de la demo, porque es muy ruidoso.
@@ -148,17 +150,13 @@ Mosquitto no registra en el nivel normal las publicaciones bloqueadas por la ACL
 | Amenaza | Control en el broker | Evidencia |
 | --- | --- | --- |
 | Spoofing | Sin anónimos, clave aleatoria por cliente, client ID obligatorio | Pruebas 1 y 2 |
-| Tampering | ACL: cada usuario solo escribe en sus tópicos; TLS evita modificar en tránsito | Pruebas 6 a 9 |
+| Tampering | ACL: cada usuario solo escribe en sus tópicos; TLS evita modificar en tránsito | Pruebas 5 a 9 |
 | Repudiation | Log con fecha, IP, client ID y usuario de cada conexión y rechazo | `log/mosquitto.log` |
-| Information disclosure | TLS 1.2+, puerto plano cerrado, secretos fuera de Git, `ca.key` nunca sale del portátil | Pruebas 3 y 10, `.gitignore`, Wireshark |
-| Denial of service | `max_packet_size 2048`, `max_connections 20`, límites de cola y keepalive | Prueba 15 |
-| Elevation of privilege | Nadie escribe en `#`; Telegraf solo lee; los nodos no pueden enviar comandos ni alertas | Pruebas 7, 8 y 9 |
+| Information disclosure | TLS 1.2+, puerto plano cerrado, secretos fuera de Git, `ca.key` nunca sale del portátil | Pruebas 3 y 11, `.gitignore`, Wireshark |
+| Denial of service | `max_packet_size 2048`, `max_connections 20`, límites de cola y keepalive | Prueba 16 |
+| Elevation of privilege | Nadie escribe en `#`; Telegraf solo lee; los nodos no pueden enviar comandos ni alertas | Pruebas 8, 9 y 10 |
 
-## Agregar el puesto p2
-
-1. En `config/acl`, copia el bloque de `nodo-p1` y cambia `p1` por `p2`.
-2. En `scripts/crear-usuarios.sh`, agrega `nodo-p2` a `USUARIOS`.
-3. Corre `usuarios` (conserva las claves existentes) y `docker compose restart mosquitto`.
+El usuario `nodo-p1` publica los eventos de ambos puestos y la salud y presencia de `nodo-p1-p2`. Conserva también los permisos del firmware anterior para el nodo `nodo-p1`.
 
 ## Problemas comunes
 
