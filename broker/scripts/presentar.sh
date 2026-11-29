@@ -3,23 +3,12 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-if [ ! -f .env.seguro ]; then
-    printf '%s\n' 'Falta broker/.env.seguro. Copia .env.seguro.example y completa sus valores.' >&2
-    exit 1
-fi
-
-compose() {
-    docker compose --env-file .env.seguro -f docker-compose.yml -f docker-compose.metricas.yml "$@"
-}
-
-compose config --quiet
-compose up -d --wait --wait-timeout 60
-compose ps
-printf '\nGrafana: http://%s\n' "$(compose port grafana 3000)"
+. ./scripts/compose-modo.sh
+sh scripts/iniciar.sh seguro
 printf '%s\n' 'Escuchando p1 y p2. Coloca y retira un objeto frente a cada sensor.' \
     'Pulsa Ctrl+C para salir del visor.'
 
-exec docker compose --env-file .env.seguro -f docker-compose.yml -f docker-compose.metricas.yml \
+compose_modo seguro \
     --profile herramientas run --rm --no-deps --entrypoint /bin/sh pruebas -ec '
         clave=$(sed -n "s/^telegraf=//p" /secrets/credenciales.txt)
         if [ -z "$clave" ]; then

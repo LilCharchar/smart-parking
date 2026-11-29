@@ -1,0 +1,22 @@
+services:
+  grafana:
+    environment:
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_SECURITY_CONTENT_SECURITY_POLICY: "true"
+      GF_SECURITY_CONTENT_SECURITY_POLICY_TEMPLATE: "frame-ancestors 'self' http://127.0.0.1:${WEB_PORT:-8080} http://localhost:${WEB_PORT:-8080};"
+
+  web:
+    build:
+      context: ../frontend
+      args:
+        VITE_GRAFANA_PORT: ${GRAFANA_PORT:-3000}
+        VITE_GRAFANA_DASHBOARD_PATH: ${GRAFANA_DASHBOARD_PATH:-}
+    restart: unless-stopped
+    depends_on:
+      grafana:
+        condition: service_started
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    networks: [api-local]

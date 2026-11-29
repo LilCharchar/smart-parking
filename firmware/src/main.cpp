@@ -12,7 +12,9 @@
 #include "secrets.h"
 
 // ===== Red / contrato MQTT v1 (un nodo fisico, dos puestos) =====
-#define USAR_TLS 1
+#ifndef USAR_TLS
+  #define USAR_TLS 1
+#endif
 #define TLS_VALIDAR_CERT 1
 #if USAR_TLS
   #define MQTT_PORT 8883
@@ -327,7 +329,12 @@ bool probarCaminoAlBroker() {
   return true; // el TCP/TLS se verifica en mqtt.connect()
 }
 void conectarMqtt() {
-  if (!mqtt.connect(NODO_ID, MQTT_USER, MQTT_PASS)) {
+#if USAR_TLS
+  const bool conectado = mqtt.connect(NODO_ID, MQTT_USER, MQTT_PASS);
+#else
+  const bool conectado = mqtt.connect(NODO_ID);
+#endif
+  if (!conectado) {
     Serial.printf("MQTT fallo: %d / %d\n", (int)mqtt.lastError(), (int)mqtt.returnCode());
     return;
   }

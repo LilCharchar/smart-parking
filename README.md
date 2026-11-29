@@ -32,7 +32,7 @@ docker compose --env-file .env.inseguro -f docker-compose.inseguro.yml -f docker
 docker compose --env-file .env.inseguro -f docker-compose.inseguro.yml exec mosquitto mosquitto_sub -h localhost -p 1883 -v -t 'pq/v1/puesto/+/evento'
 ```
 
-El firmware del repositorio usa TLS. Para probar el modo inseguro con el ESP32, usa una compilación local con `USAR_TLS=0` y `mqtt.connect(NODO_ID)` para conectarte de forma anónima. Configura `MQTT_BIND_IP` con la IP LAN del host en una red de laboratorio aislada. Para una prueba local del listener basta un cliente MQTT en loopback.
+El firmware del repositorio usa TLS. Para probar el modo inseguro con el ESP32, usa el entorno PlatformIO `esp32dev-inseguro` para conectarte de forma anónima. Configura `MQTT_BIND_IP` con la IP LAN del host en una red de laboratorio aislada. Para una prueba local del listener basta un cliente MQTT en loopback.
 
 ## Comprobar InfluxDB y Grafana
 
@@ -140,3 +140,74 @@ Si actualizas desde la versión anterior de la ingesta, ejecuta `sh scripts/prep
 Cada puesto recibe comandos QoS 1 en su propio tópico `pq/v1/puesto/<puesto_id>/cmd/led`. La estancia prolongada hace parpadear el amarillo mientras la sesión siga activa. Una ráfaga activa el aviso durante nueve segundos. Después el ESP32 vuelve a su color de estado habitual. El último comando normal queda retenido y la ingesta vuelve a sincronizar los modos cuando el nodo se anuncia en línea.
 
 Para la demo, deja ambos puestos libres y genera una ocupación prolongada en uno. Comprueba que solo ese puesto parpadea y que vuelve a verde al retirar el objeto. En el monitor serie del ESP32 deben aparecer `[p1] cmd/led -> anomalia` y `[p1] cmd/led -> normal` para una prueba en `p1`. Repite en `p2`.
+
+## Fase 4 · API local
+
+Desde `broker/`, con las credenciales de ingesta preparadas:
+
+```sh
+docker compose --env-file .env.seguro -f docker-compose.yml \
+  -f docker-compose.metricas.yml -f docker-compose.ingesta.yml \
+  -f docker-compose.api.yml up -d --build --wait api
+```
+
+Abre [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) para probar los endpoints. Docker descarga las dependencias al construir la imagen y la interfaz Swagger se sirve desde el contenedor. Si necesitas otro puerto local, cambia `API_PORT` en `.env.seguro`.
+
+| Endpoint | Qué devuelve |
+| --- | --- |
+| `GET /api/puestos` | Estado operativo y hora del último evento de `p1` y `p2`. |
+| `GET /api/sesiones?puesto_id=p1&limite=20` | Sesiones recientes, con duración en segundos y bandera de sesión completa. |
+| `GET /api/alertas?puesto_id=p1&horas=24&limite=20` | Alertas de ráfaga y ocupación prolongada, con valor y umbral. |
+
+`puesto_id` es opcional en sesiones y alertas. Las fechas se entregan en UTC. La API consulta estados y sesiones en SQLite y alertas en InfluxDB con el token de solo lectura. Para el ensayo, ocupa y libera un puesto y pulsa **Try it out → Execute** en `/api/puestos` y `/api/sesiones` para comprobar la transición y su duración.
+
+### Estados en vivo por WebSocket
+
+El canal `ws://127.0.0.1:8000/ws/puestos` envía un JSON con `tipo` igual a `puestos` y una lista `puestos` con el mismo formato de `GET /api/puestos`. Al conectar, envía el estado actual de ambos puestos. Después replica los cambios detectados en SQLite en un intervalo de aproximadamente medio segundo. El canal acepta conexiones de navegador desde orígenes locales y se usa solo para recibir estados.
+
+Para probarlo, abre `http://127.0.0.1:8000/docs`, abre la consola del navegador y ejecuta:
+
+```js
+const visor = new WebSocket("ws://" + location.host + "/ws/puestos");
+visor.onmessage = ({ data }) => console.table(JSON.parse(data).puestos);
+```
+
+Deberías ver el estado inicial. Coloca y retira un objeto en cada puesto para ver nuevas actualizaciones. Ejecuta `visor.close()` al terminar.
+
+## Fase 5 · Panel React
+
+Desde `broker/`, con las credenciales de ingesta preparadas:
+
+```sh
+docker compose --env-file .env.seguro -f docker-compose.yml \
+  -f docker-compose.metricas.yml -f docker-compose.ingesta.yml \
+  -f docker-compose.api.yml -f docker-compose.web.yml up -d --build --wait web
+```
+
+Abre [http://127.0.0.1:8080](http://127.0.0.1:8080). En **Vista general**, los dos puestos se actualizan por WebSocket. En **Sesiones** y **Alertas** puedes filtrar por puesto. El panel reintenta la conexión en vivo si se interrumpe y actualiza el historial cada cinco segundos. En **Gráficos**, el dashboard de Grafana se muestra dentro del panel React con sus filtros y controles de tiempo.
+
+Nginx publica la interfaz en loopback y reenvía `/api/` y `/ws/` a FastAPI. Para cambiar el puerto local de la interfaz, define `WEB_PORT` en `.env.seguro`. Para desarrollar con Vite, ejecuta `npm ci` y `npm run dev` desde `frontend/` con la API activa en el puerto 8000. Si cambiaste el puerto de la API, proporciona `API_DEV_URL` al arrancar Vite.
+
+### Dashboard integrado
+
+Define en `.env.seguro` la ruta de tu dashboard guardado, empezando por `/d/`, en la variable `GRAFANA_DASHBOARD_PATH`. Si está vacía, la pestaña **Gráficos** abre la lista de dashboards dentro de React. Después de cambiar la ruta, reconstruye `web` con el comando de arranque anterior.
+
+Grafana usa su inicio de sesión habitual dentro de la pestaña **Gráficos**. La configuración de Compose permite incrustarlo desde el panel local en el puerto `WEB_PORT` (8080 por defecto). Abre el panel y Grafana con el mismo nombre de host, por ejemplo `127.0.0.1` en ambos, para reutilizar una sesión iniciada.
+
+## Arranque y demostración de los dos modos
+
+Ejecuta los scripts con `sh` desde `broker/`. Completa `.env.seguro` y `.env.inseguro` a partir de sus plantillas. El modo inseguro publica MQTT en loopback por defecto.
+
+```sh
+sh scripts/iniciar.sh
+sh scripts/demostrar-mqtt.sh
+sh scripts/cambiar-modo.sh inseguro
+sh scripts/demostrar-mqtt.sh
+sh scripts/cambiar-modo.sh seguro
+```
+
+- **Iniciar** levanta Mosquitto, InfluxDB, Grafana, la ingesta, FastAPI y React. El valor predeterminado es `seguro`; también acepta `inseguro`.
+- **Cambiar de modo** detiene el anterior y arranca el nuevo. Cada modo conserva sus propios volúmenes de datos. El dashboard configurado en `GRAFANA_DASHBOARD_PATH` se copia al modo inseguro si allí todavía no existe y ambos usan la misma ruta.
+- **Demostrar** comprueba el broker activo. En seguro, verifica el rechazo anónimo y una lectura autenticada con CA en **8883**. En inseguro, publica y recibe un mensaje anónimo de prueba en **1883**, en un tópico separado de los eventos del parqueadero.
+
+La prueba de consola funciona sin el ESP32. Si quieres comparar con el dispositivo físico, usa el perfil PlatformIO `esp32dev` para TLS y `esp32dev-inseguro` para la prueba anónima. Para este último, define `MQTT_BIND_IP` en `.env.inseguro` con la IP del equipo en la red de laboratorio aislada. Cambiar Docker Compose deja al ESP32 con el perfil que tiene cargado hasta que lo vuelvas a programar.

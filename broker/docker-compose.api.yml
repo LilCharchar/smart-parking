@@ -1,0 +1,30 @@
+services:
+  api:
+    build: ./api
+    restart: unless-stopped
+    depends_on:
+      ingesta:
+        condition: service_started
+    environment:
+      INFLUXDB_ORG: ${INFLUXDB_ORG:?Completa INFLUXDB_ORG}
+      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:?Completa INFLUXDB_BUCKET}
+    secrets:
+      - influx-lectura
+    volumes:
+      # SQLite escribe los archivos de bloqueo WAL aunque la conexión sea de lectura.
+      - ingesta-data:/datos
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    networks: [metricas, api-local]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/puestos', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+secrets:
+  influx-lectura:
+    file: ./secrets/grafana-influx.token
+
+networks:
+  api-local:

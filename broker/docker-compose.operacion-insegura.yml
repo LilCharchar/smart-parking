@@ -1,0 +1,15 @@
+services:
+  ingesta:
+    environment:
+      MQTT_MODO: inseguro
+    depends_on:
+      mosquitto:
+        condition: service_started
+    secrets: !override [influx-token]
+    networks: !override [mqtt, metricas]
+
+secrets:
+  influx-token:
+    file: ./secrets/ingesta-inseguro-influx.token
+  influx-lectura:
+    file: ./secrets/grafana-inseguro-influx.token

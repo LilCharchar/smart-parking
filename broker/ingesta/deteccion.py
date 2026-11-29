@@ -42,8 +42,9 @@ class Reglas:
 
 
 class Detector:
-    def __init__(self, reglas: Reglas):
+    def __init__(self, reglas: Reglas, modo_mqtt: str = "seguro"):
         self.reglas = reglas
+        self.modo_mqtt = modo_mqtt
 
     def iniciar(self, db):
         db.executescript("""
@@ -96,7 +97,7 @@ class Detector:
 
     def punto(self, db, medida: str, puesto: str, contexto: str, campos: str, tiempo: int):
         db.execute("INSERT INTO puntos_deteccion(punto) VALUES (?)", (
-            f"{medida},puesto_id={puesto},contexto={contexto},modo=seguro {campos} {tiempo}",
+            f"{medida},puesto_id={puesto},contexto={contexto},modo={self.modo_mqtt} {campos} {tiempo}",
         ))
 
     def alerta(self, db, puesto, contexto, motivo, metodo, inicio, valor, umbral, tiempo):

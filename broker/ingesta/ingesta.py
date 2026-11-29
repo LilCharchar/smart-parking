@@ -52,9 +52,10 @@ class Presencia(BaseModel):
 
 
 class Cola:
-    def __init__(self, path: str, detector: Detector | None = None):
+    def __init__(self, path: str, detector: Detector | None = None, modo_mqtt: str = "seguro"):
         self.path = path
         self.detector = detector
+        self.modo_mqtt = modo_mqtt
         with self.conexion() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("""
@@ -95,7 +96,7 @@ class Cola:
             while db.execute("SELECT 1 FROM eventos WHERE tiempo_ns=?", (tiempo_ns,)).fetchone():
                 tiempo_ns += 1
 
-            tags = f"puesto_id={evento.puesto_id},nodo_id={evento.nodo_id},modo=seguro"
+            tags = f"puesto_id={evento.puesto_id},nodo_id={evento.nodo_id},modo={self.modo_mqtt}"
             campos = [
                 f'estado="{evento.estado}"',
                 f'boot_id="{identidad[2]}"',
@@ -182,11 +183,14 @@ def sincronizar_led(cliente, motivos, publicados):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    cola = Cola("/datos/ingesta.sqlite3", Detector(Reglas.entorno()))
+    modo_mqtt = os.environ.get("MQTT_MODO", "seguro")
+    if modo_mqtt not in {"seguro", "inseguro"}:
+        raise RuntimeError("MQTT_MODO inválido")
+    seguro = modo_mqtt == "seguro"
+    cola = Cola("/datos/ingesta.sqlite3", Detector(Reglas.entorno(), modo_mqtt), modo_mqtt)
     token = Path("/run/secrets/influx-token").read_text().strip()
-    clave = Path("/run/secrets/mqtt-password").read_text().strip()
-    if not token or not clave:
-        raise RuntimeError("Falta la credencial de MQTT o InfluxDB")
+    if not token:
+        raise RuntimeError("Falta la credencial de InfluxDB")
     parametros = urlencode({
         "org": os.environ["INFLUXDB_ORG"],
         "bucket": os.environ["INFLUXDB_BUCKET"],
@@ -248,13 +252,18 @@ def main():
 
     cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pq-ingesta",
                           clean_session=False, manual_ack=True)
-    cliente.tls_set(ca_certs="/run/secrets/mqtt-ca")
-    cliente.username_pw_set("detector", clave)
+    if seguro:
+        clave = Path("/run/secrets/mqtt-password").read_text().strip()
+        if not clave:
+            raise RuntimeError("Falta la credencial MQTT del detector")
+        cliente.tls_set(ca_certs="/run/secrets/mqtt-ca")
+        cliente.username_pw_set("detector", clave)
     cliente.on_connect = conectar
     cliente.on_disconnect = desconectar
     cliente.on_subscribe = suscribir
     cliente.on_message = recibir
-    cliente.connect_async("mosquitto", port=8883, keepalive=30)
+    cliente.connect_async("mosquitto", port=8883 if seguro else 1883, keepalive=30)
+    LOG.info("Modo MQTT: %s", modo_mqtt)
     signal.signal(signal.SIGTERM, lambda *_: detener.set())
     signal.signal(signal.SIGINT, lambda *_: detener.set())
     def controlar_led():
