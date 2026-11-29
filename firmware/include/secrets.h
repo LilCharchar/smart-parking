@@ -1,9 +1,9 @@
 #pragma once
 
-#define WIFI_SSID  "MARCELA"
-#define WIFI_PASS  "N5F4X2Y9W8Y3"
+#define WIFI_SSID  "Xiaomi 15T"
+#define WIFI_PASS  "m3xAJUQ3bQ"
 
-#define MQTT_HOST  "192.168.1.7"   // IP o nombre del portátil con Mosquitto (TLS, 8883)
+#define MQTT_HOST  "10.118.33.94"   // IP o nombre del portátil con Mosquitto (TLS, 8883)
 #define MQTT_USER  "nodo-p1"
 #define MQTT_PASS  "JcSh7oHp7f6zlnQ0HBG2toi1"
 
