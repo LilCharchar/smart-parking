@@ -13,7 +13,7 @@
 
 // ===== Red / contrato MQTT v1 (un nodo fisico, dos puestos) =====
 #ifndef USAR_TLS
-  #define USAR_TLS 1
+  #define USAR_TLS 0
 #endif
 #define TLS_VALIDAR_CERT 1
 #if USAR_TLS

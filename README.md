@@ -4,6 +4,22 @@ Prototipo local para monitorear dos puestos de parqueadero con un ESP32. Los sen
 
 La demo compara dos transportes MQTT: en **modo seguro**, el tráfico viaja por TLS y el broker exige credenciales y permisos por tópico. En **modo inseguro**, el broker acepta conexiones anónimas sin cifrado dentro de la red de laboratorio.
 
+## Prueba para el profesor
+
+El prototipo se ejecuta localmente. Para comprobar la API, el panel y el detector IQR necesita Docker con Compose y Python 3. Las pruebas de consola se pueden hacer sin el ESP32.
+
+1. Entre a `broker/`, copie `.env.seguro.example` a `.env.seguro` y `.env.inseguro.example` a `.env.inseguro`. Complete las credenciales de Grafana e InfluxDB con valores propios. Puede generar el token de InfluxDB con `python3 -c "import secrets; print(secrets.token_hex(32))"`. Ajuste `BROKER_IP` en `.env.seguro` a la IP LAN de su equipo. En una instalación nueva, genere los certificados y usuarios del broker con estos comandos:
+
+   ```sh
+   docker compose --env-file .env.seguro -f docker-compose.yml --profile herramientas run --rm certificados
+   docker compose --env-file .env.seguro -f docker-compose.yml --profile herramientas run --rm usuarios
+   ```
+
+2. Ejecute `sh scripts/iniciar.sh` y abra el [panel React](http://127.0.0.1:8080). En un equipo nuevo puede dejar `GRAFANA_DASHBOARD_PATH` vacío hasta importar o crear su dashboard.
+3. Ejecute `sh scripts/demostrar-mqtt.sh` para comprobar la autenticación y TLS, y `sh scripts/demostrar-iqr.sh` para observar cómo el umbral calculado cambia entre seco y lluvia.
+4. Para comparar con MQTT plano desde el mismo equipo, ponga `MQTT_BIND_IP=127.0.0.1` en `.env.inseguro`, ejecute `sh scripts/cambiar-modo.sh inseguro` y repita `sh scripts/demostrar-mqtt.sh`. Vuelva a seguro con `sh scripts/cambiar-modo.sh seguro`.
+5. Si cuenta con el prototipo físico, siga el [guion de la demo](#guion-de-la-demo) para probar los dos puestos y el sensor de lluvia. Al terminar, ejecute `sh scripts/apagar.sh`.
+
 ## Cómo funciona
 
 ```mermaid
@@ -132,6 +148,18 @@ pio run -d ../firmware -e esp32dev-inseguro -t upload
 3. **Ráfaga.** Deja libre el puesto por más de 15 segundos. Haz tres ciclos completos de colocar y retirar el objeto dentro de 15 segundos, confirmando cada cambio en el panel. El sexto cambio dispara la alerta.
 4. **Seguridad MQTT.** Ejecuta `sh scripts/demostrar-mqtt.sh` en ambos modos. En seguro verifica el rechazo anónimo y una lectura con credenciales y CA. En inseguro verifica una publicación y recepción anónimas en un tópico de prueba. El script funciona sin el ESP32.
 5. **Captura de red.** En Wireshark, selecciona la interfaz Wi‑Fi del computador y genera un cambio con el ESP32. Con el filtro `tcp.port == 1883` podrás leer el tópico y el JSON del mensaje. Con `tcp.port == 8883` verás el tráfico TLS y su contenido cifrado. Genera el tráfico desde el ESP32 para que pase por esa interfaz.
+
+### Demostrar el IQR
+
+Con el parqueadero activo, ejecuta desde `broker/`:
+
+```sh
+sh scripts/demostrar-iqr.sh
+```
+
+El script ejecuta el detector con historiales sintéticos en SQLite temporal. Con 20 sesiones completas por condición en `P1`, calcula el umbral superior `Q3 + 1,5 × (Q3 − Q1)`. Obtiene **14 s en seco** y **30 s con lluvia**. Una ocupación simulada de 25 s dispara la alerta en seco. Con lluvia, se activa al llegar a 30 s. El detector registra `metodo="iqr"` en ambas alertas. La prueba de consola conserva los datos del parqueadero.
+
+Para evaluar el IQR con el ESP32, usa `DETECCION_MODO=iqr` en el archivo de entorno del modo activo y vuelve a ejecutar el script de arranque de ese modo. Usa al menos 20 sesiones completas por puesto y condición, con duraciones variadas. En Grafana puedes consultar los campos `metodo` y `umbral` de la medición `puesto_alerta` para comprobar el método de cada alerta.
 
 ## API y tópicos MQTT
 
