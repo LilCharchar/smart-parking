@@ -13,10 +13,26 @@ if [ ! -f ".env.$modo" ]; then
 fi
 
 compose_modo "$modo" config --quiet
-proyecto=$(docker ps --filter 'name=^/pq-mosquitto$' --format '{{.Label "com.docker.compose.project"}}')
-case "$modo:$proyecto" in
-    seguro:parqueadero-inseguro|inseguro:parqueadero)
-        printf 'El otro modo está activo. Ejecuta sh scripts/cambiar-modo.sh %s.\n' "$modo" >&2
+broker=$(docker ps --all --filter 'name=^/pq-mosquitto$' --format '{{.ID}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}')
+IFS='|' read -r id estado proyecto servicio <<EOF
+$broker
+EOF
+case "$modo:$proyecto:$servicio:$id" in
+    seguro:parqueadero-inseguro:mosquitto:*|inseguro:parqueadero:mosquitto:*)
+        case "$estado" in
+            exited|created)
+                printf 'Liberando el nombre del broker detenido de %s.\n' "$proyecto"
+                docker rm "$id" >/dev/null
+                ;;
+            *)
+                printf 'El otro modo está activo. Ejecuta sh scripts/cambiar-modo.sh %s.\n' "$modo" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    seguro:parqueadero:mosquitto:*|inseguro:parqueadero-inseguro:mosquitto:*|*:::) ;;
+    *)
+        echo 'El nombre pq-mosquitto pertenece a un contenedor ajeno al proyecto.' >&2
         exit 1
         ;;
 esac
