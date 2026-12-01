@@ -15,10 +15,32 @@ El prototipo se ejecuta localmente. Para comprobar la API, el panel y el detecto
    docker compose --env-file .env.seguro -f docker-compose.yml --profile herramientas run --rm usuarios
    ```
 
-2. Ejecute `sh scripts/iniciar.sh` y abra el [panel React](http://127.0.0.1:8080). En un equipo nuevo puede dejar `GRAFANA_DASHBOARD_PATH` vacío hasta importar o crear su dashboard.
+2. Ejecute `sh scripts/iniciar.sh` y abra el [panel React](http://127.0.0.1:8080). Siga los [pasos de visualización](#visualización-en-react-y-grafana) para consultar los datos y configurar los gráficos.
 3. Ejecute `sh scripts/demostrar-mqtt.sh` para comprobar la autenticación y TLS, y `sh scripts/demostrar-iqr.sh` para observar cómo el umbral calculado cambia entre seco y lluvia.
 4. Para comparar con MQTT plano desde el mismo equipo, ponga `MQTT_BIND_IP=127.0.0.1` en `.env.inseguro`, ejecute `sh scripts/cambiar-modo.sh inseguro` y repita `sh scripts/demostrar-mqtt.sh`. Vuelva a seguro con `sh scripts/cambiar-modo.sh seguro`.
 5. Si cuenta con el prototipo físico, siga el [guion de la demo](#guion-de-la-demo) para probar los dos puestos y el sensor de lluvia. Al terminar, ejecute `sh scripts/apagar.sh`.
+
+### Visualización en React y Grafana
+
+1. Abra el [panel React](http://127.0.0.1:8080). En **Vista general** verá el estado de `P1` y `P2` y el indicador de lluvia. Si tiene el ESP32 conectado, ocupe y libere cada puesto para comprobar los cambios en vivo.
+2. Entre a **Sesiones** para ver entrada, salida, duración y clima. Entre a **Alertas** para ver el puesto, el motivo, el valor, el umbral y el clima. Use el selector de puesto para filtrar cualquiera de las dos tablas.
+3. Entre a **Gráficos** e inicie sesión con el usuario y contraseña de Grafana de su `.env`. En una instalación nueva, deje vacía la variable `GRAFANA_DASHBOARD_PATH` para abrir la lista de dashboards. El arranque ya configura el origen **Parqueadero · Eventos**.
+4. Si aún no tiene dashboard, en Grafana entre a **Dashboards → New → New dashboard → Add visualization**. Seleccione **Parqueadero · Eventos**, elija **State timeline** y pegue la consulta de abajo. Use **Last 30 minutes** para el ensayo. Guarde el dashboard con el nombre **Parqueadero**. Si quiere que **Gráficos** lo abra directamente, copie la ruta `/d/…` del dashboard a `GRAFANA_DASHBOARD_PATH` y vuelva a ejecutar el script de arranque del modo activo.
+
+```flux
+from(bucket: "eventos")
+  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)
+  |> filter(fn: (r) =>
+    r._measurement == "puesto_evento" and r._field == "estado"
+  )
+  |> group(columns: ["puesto_id"])
+  |> keep(columns: ["_time", "puesto_id", "_value"])
+  |> sort(columns: ["_time"])
+```
+
+Sustituya `eventos` por el valor de `INFLUXDB_BUCKET` si eligió otro nombre. Para un panel de duración, use **Time series** con puntos y cambie la medición a `puesto_sesion` y el campo a `duracion_s`. Para ver alertas en una tabla, use `puesto_alerta` con el campo `valor` y agregue `motivo` y `contexto` a las columnas de `keep`. El campo `metodo` muestra si una alerta de ocupación prolongada usó `iqr` o el umbral `fijo`.
+
+En una instalación sin eventos del ESP32, es normal que los gráficos estén vacíos. `demostrar-mqtt.sh` y `demostrar-iqr.sh` prueban el transporte y el detector en consola y dejan intacto el historial que consulta Grafana.
 
 ## Cómo funciona
 
